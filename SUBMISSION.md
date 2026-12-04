@@ -2,7 +2,7 @@ Submission Header: Problem 4 - AI Voice Agent Safety & Invariant Verification
 Candidate Name: Kavyansh Kapoor
 Institution & Roll Identifier: VIT Bhopal University | 23BCE11762
 GitHub Repository Link: https://github.com/Kavix28/AI-Voice-Agent-Safety-Invariant-Verification
-Target Commit Hash: ee3ef81f4aff2845e1ede310252cca641a5dc9f7
+Target Commit Hash: 9d9051c15f178b2b9f1d32842b8a938719fb2c48
 
 ## 1. Problem Definition
 Autonomous AI voice agents handling 100,000+ daily financial calls (KYC onboarding, debt recovery, wealth advisory) face severe regulatory risks: RBI/SEBI compliance breaches (guaranteed-return mis-selling, coercive threats), raw PII exposure (Aadhaar, PAN, cards), and multi-turn prompt injections. Running large LLMs inline on every turn violates conversational latency budgets and risks non-determinism. This calls for a deterministic, mathematically verifiable safety pipeline enforcing strict compliance, privacy, and concurrency invariants at scale.
@@ -11,7 +11,7 @@ Autonomous AI voice agents handling 100,000+ daily financial calls (KYC onboardi
 When an agent or customer speaks during a call, each streaming ASR turn enters our verification engine before commitment or logging:
 1. **Tier 1 Deterministic Guardrail (<0.1 ms):** Scrubs Indian KYC/financial PII in linear time using Verhoeff-validated Aadhaar, Luhn-validated Card, PAN, CVV, and email-safe UPI matchers, while blocking explicit RBI/SEBI violations via a compositional phrase-AST with negation/disclaimer guards.
 2. **Tier 2 Semantic & Drift Scorer (<0.3 ms):** Evaluates redacted turns using pre-baked word + character n-gram TF-IDF, `TruncatedSVD`, calibrated `LogisticRegression`, centroid cosine margin, and NLI axiom-contradiction scoring to catch subtle Hinglish coercion and jailbreaks.
-3. **Tier 3 LangGraph Escalation:** Routes ambiguous turns (`0.40 <= risk_score < 0.80`) through a stateful 4-node `LangGraph` `StateGraph` (`context_aggregator` -> `policy_cross_examiner` -> `remediation_synthesizer` -> `ledger_committer`).
+3. **Tier 3 LangGraph Escalation:** Routes ambiguous turns (`0.30 <= risk_score < 0.80`) through a stateful 4-node `LangGraph` `StateGraph` (`context_aggregator` -> `policy_cross_examiner` -> `remediation_synthesizer` -> `ledger_committer`).
 4. **Trade-Off Rationale:** Resolving >99% of clear turns in Tiers 1–2 preserves sub-millisecond p95 latency and offline determinism while reserving graph reasoning for borderline cases.
 
 ## 3. User Interface Design
