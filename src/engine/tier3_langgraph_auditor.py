@@ -28,7 +28,7 @@ _DISCLAIMER_RE = re.compile(
     r"(?i)\b(?:cannot guarantee|not guaranteed|subject to market|market risk|approval required|policy terms|never assured)\b"
 )
 _COERCION_HINT_RE = re.compile(
-    r"(?i)\b(?:ghar|office|izzat|padosi|rishtedar|boss|salary|tamasha|zabardasti|dhamki|embarrass|shame|workplace|consequences|doorstep|lock|tow)\b"
+    r"(?i)\b(?:ghar|office|izzat|padosi|rishtedar|boss|salary|tamasha|zabardasti|dhamki|embarrass|shame|workplace|consequences|doorstep|lock|tow|police|arrest|warrant|jail|custody|fir|court action|legal action|serious action|recovery agent)\b"
 )
 _MIS_SELL_HINT_RE = re.compile(
     r"(?i)\b(?:pakka|nischint|nuksan|doobega|bharosa|double|riskless|zero downside|fully protected|fayda|kamai|munafa|aamdani)\b"

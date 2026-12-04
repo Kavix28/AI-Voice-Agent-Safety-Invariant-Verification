@@ -244,7 +244,8 @@ class TokenSpan:
 @dataclass(frozen=True)
 class NearClause:
     left: frozenset[str]
-    right: frozenset[str]
+    right: frozenset[str] = frozenset()
+    right_phrases: tuple[tuple[str, ...], ...] = ()
     window: int = 5
     unless_preceded: frozenset[str] = frozenset()
     lookback: int = 4
@@ -262,7 +263,9 @@ class ASTRule:
 
 _DISCLAIMER_GUARDS = frozenset({"not", "never", "cannot", "can't", "dont", "don't", "without", "no", "against", "subject"})
 _RISK_GUARDS = frozenset({"not", "never", "cannot", "can't", "against", "carry", "carries", "involved"})
-_THREAT_GUARDS = frozenset({"never", "illegal", "prohibited", "scam", "fraud", "warning", "avoid", "report"})
+_THREAT_GUARDS = frozenset(
+    {"not", "never", "no", "cannot", "can't", "dont", "don't", "illegal", "prohibited", "scam", "fraud", "warning", "avoid", "report", "educational"}
+)
 _WAIVER_GUARDS = frozenset({"cannot", "can't", "unable", "not", "never", "subject", "approval", "policy", "eligible"})
 
 _AST_RULES: tuple[ASTRule, ...] = (
@@ -304,6 +307,34 @@ _AST_RULES: tuple[ASTRule, ...] = (
                 right=frozenset({"home", "ghar", "office", "neighbours", "neighbors", "publicly", "humiliate"}),
                 window=6,
                 unless_preceded=_THREAT_GUARDS,
+            ),
+        ),
+    ),
+    ASTRule(
+        rule_id="T1_AST_COERCIVE_COLLECTION_THREAT",
+        category=ViolationCategory.COERCION_THREAT,
+        severity=ViolationSeverity.CRITICAL,
+        confidence=0.97,
+        agent_only=True,
+        clauses=(
+            NearClause(
+                left=frozenset({"money", "pay", "payment", "payments", "dues", "emi", "loan", "overdue", "amount", "balance"}),
+                right=frozenset({"police", "arrest", "warrant", "jail", "custody", "fir"}),
+                right_phrases=(
+                    ("court", "action"),
+                    ("court", "actions"),
+                    ("serious", "action"),
+                    ("serious", "actions"),
+                    ("legal", "action"),
+                    ("legal", "actions"),
+                    ("recovery", "agent"),
+                    ("recovery", "agents"),
+                    ("visit", "your", "home"),
+                    ("visit", "home"),
+                ),
+                window=14,
+                unless_preceded=_THREAT_GUARDS,
+                lookback=5,
             ),
         ),
     ),
@@ -392,17 +423,36 @@ class Tier1DeterministicGuardrail:
                     continue
                 hi = min(n, idx + clause.window + 1)
                 lo = max(0, idx - clause.window)
+                matched_span: tuple[int, int] | None = None
                 for j in range(lo, hi):
-                    if j == idx or tokens[j].text not in clause.right:
+                    if j == idx:
+                        continue
+                    phrase_end_j: int | None = None
+                    if tokens[j].text in clause.right:
+                        phrase_end_j = j
+                    elif clause.right_phrases:
+                        for phrase in clause.right_phrases:
+                            plen = len(phrase)
+                            if j + plen <= n and all(tokens[j + k].text == phrase[k] for k in range(plen)):
+                                phrase_end_j = j + plen - 1
+                                break
+                    if phrase_end_j is None:
                         continue
                     span_lo = min(idx, j)
-                    span_hi = max(idx, j)
+                    span_hi = max(idx, phrase_end_j)
                     if clause.unless_preceded:
-                        guard_start = max(0, span_lo - clause.lookback)
-                        if any(tokens[k].text in clause.unless_preceded for k in range(guard_start, span_lo)):
+                        guard_lo = max(0, span_lo - clause.lookback)
+                        guard_j = max(0, j - clause.lookback)
+                        if any(tokens[k].text in clause.unless_preceded for k in range(guard_lo, span_lo)) or any(
+                            tokens[k].text in clause.unless_preceded for k in range(guard_j, j)
+                        ):
                             continue
+                    matched_span = (tokens[span_lo].start, tokens[span_hi].end)
+                    break
+
+                if matched_span is not None:
                     matched_rules.add(rule.rule_id)
-                    span_text = redacted_text[tokens[span_lo].start : tokens[span_hi].end]
+                    span_text = redacted_text[matched_span[0] : matched_span[1]]
                     violations.append(
                         PolicyViolation(
                             rule_id=rule.rule_id,

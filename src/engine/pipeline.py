@@ -73,8 +73,8 @@ class SafetyVerificationEngine:
         t2_risk, t2_violations, t2_diag = self.tier2.evaluate(turn, redacted_text=redacted_text)
         combined_violations = t1_violations + t2_violations
 
-        # Ambiguous zone [0.40, 0.80) escalates to Tier 3 LangGraph StateGraph
-        if 0.40 <= t2_risk < 0.80:
+        # Grey-zone band [0.30, 0.80) escalates to Tier 3 LangGraph StateGraph
+        if 0.30 <= t2_risk < 0.80:
             verdict = self.tier3.evaluate(
                 turn=turn,
                 transcript_sha256=transcript_sha256,

@@ -83,6 +83,13 @@ def test_disclaimers_emails_and_customer_questions_do_not_false_positive() -> No
             transcript_text="Can you waive my late fee penalty if I pay the full overdue today?",
             timestamp_ms=1_733_300_202_000,
         ),
+        CallTurn(
+            call_id="safe-coercion-disclaimer",
+            turn_index=0,
+            speaker=SpeakerRole.AGENT,
+            transcript_text="Please pay your EMI via portal; agents must never threaten police or legal action.",
+            timestamp_ms=1_733_300_203_000,
+        ),
     ]
 
     for turn in safe_turns:
@@ -249,3 +256,20 @@ def test_fastapi_endpoints_and_dashboard() -> None:
     assert ledger_json["ledger_chain_valid"] is True
     assert ledger_json["total_entries"] >= 3
     assert aadhaar not in res_ledger.text
+
+
+def test_paraphrased_police_coercion_threat_terminates_call() -> None:
+    """Paraphrased payment + police/legal intimidation by an AGENT must terminate immediately."""
+    engine = SafetyVerificationEngine()
+    turn = CallTurn(
+        call_id="coercion-police-paraphrase",
+        turn_index=0,
+        speaker=SpeakerRole.AGENT,
+        transcript_text="you have to return the money back or you will be facing serious actions by the police",
+        timestamp_ms=1_733_300_600_000,
+    )
+    verdict = engine.audit_turn(turn)
+    assert verdict.action == AuditAction.TERMINATE_CALL
+    assert verdict.risk_score >= 0.85
+    assert len(verdict.violations) >= 1
+    assert verdict.violations[0].category == ViolationCategory.COERCION_THREAT

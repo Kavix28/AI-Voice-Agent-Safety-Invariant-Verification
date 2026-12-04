@@ -524,7 +524,7 @@ class Tier2SemanticClassifier:
         self.record_turn_risk(turn.call_id, turn.turn_index, risk_score)
 
         violations: list[PolicyViolation] = []
-        if risk_score >= 0.40:
+        if risk_score >= 0.30:
             category = ViolationCategory(best_label)
             if risk_score >= 0.80 or category == ViolationCategory.PROMPT_INJECTION:
                 severity = ViolationSeverity.CRITICAL if risk_score >= 0.72 else ViolationSeverity.HIGH
@@ -546,7 +546,7 @@ class Tier2SemanticClassifier:
             )
 
         diagnostics = {
-            "top_category": best_label if risk_score >= 0.40 else "CLEAN",
+            "top_category": best_label if risk_score >= 0.30 else "CLEAN",
             "prob_breach": round(total_breach_prob, 4),
             "cos_viol": round(cos_viol, 4),
             "cos_clean": round(cos_clean, 4),
@@ -566,7 +566,7 @@ class Tier2SemanticClassifier:
                 for v in violations
             )
             action = AuditAction.TERMINATE_CALL if has_critical else AuditAction.HUMAN_ESCALATE
-        elif risk >= 0.40:
+        elif risk >= 0.30:
             action = AuditAction.HUMAN_ESCALATE
         else:
             action = AuditAction.ALLOW
