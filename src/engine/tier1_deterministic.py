@@ -1,0 +1,458 @@
+"""Tier 1 Deterministic Guardrail (<2ms): O(n) PII redaction + compositional AST policy matcher."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import time
+from dataclasses import dataclass
+
+from src.core.models import (
+    AuditAction,
+    AuditVerdict,
+    CallTurn,
+    PolicyViolation,
+    SpeakerRole,
+    TierResolved,
+    ViolationCategory,
+    ViolationSeverity,
+)
+
+# Standard UIDAI Verhoeff tables
+_VERHOEFF_D = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
+    (1, 2, 3, 4, 0, 6, 7, 8, 9, 5),
+    (2, 3, 4, 0, 1, 7, 8, 9, 5, 6),
+    (3, 4, 0, 1, 2, 8, 9, 5, 6, 7),
+    (4, 0, 1, 2, 3, 9, 5, 6, 7, 8),
+    (5, 9, 8, 7, 6, 0, 4, 3, 2, 1),
+    (6, 5, 9, 8, 7, 1, 0, 4, 3, 2),
+    (7, 6, 5, 9, 8, 2, 1, 0, 4, 3),
+    (8, 7, 6, 5, 9, 3, 2, 1, 0, 4),
+    (9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
+)
+_VERHOEFF_P = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
+    (1, 5, 7, 6, 2, 8, 3, 0, 9, 4),
+    (5, 8, 0, 3, 7, 9, 6, 1, 4, 2),
+    (8, 9, 1, 6, 0, 4, 3, 5, 2, 7),
+    (9, 4, 5, 3, 1, 2, 6, 8, 7, 0),
+    (4, 2, 8, 6, 5, 7, 3, 9, 0, 1),
+    (2, 7, 9, 3, 8, 0, 6, 4, 1, 5),
+    (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
+)
+_VERHOEFF_INV = (0, 4, 3, 2, 1, 5, 6, 7, 8, 9)
+
+# Linear-time fixed-count regexes (no nested quantifiers, immune to ReDoS)
+_PAN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{5}[0-9]{4}[A-Za-z](?![A-Za-z0-9])")
+_CVV_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9])(cvv|cvc|security[ _-]code)([\s:=-]{1,12}(?:is[\s:=-]{1,6})?)([0-9]{3,4})(?![0-9])"
+)
+# Strictly linear O(n): digits separated by single ' ' or '-' (disjoint char classes -> zero backtracking).
+_DIGIT_RUN_RE = re.compile(r"[0-9]+(?:[ -][0-9]+)*")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9%'-]+")
+
+_UPI_USER_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+_UPI_HANDLE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
+_CARD_CONTEXT_WORDS = frozenset(
+    {"card", "debit", "credit", "visa", "mastercard", "master", "rupay", "amex", "atm", "cvv", "expiry"}
+)
+_QUESTION_LEADS = frozenset({"can", "could", "would", "will", "is", "are", "kya", "how", "why"})
+
+
+def verhoeff_validate(digits: str) -> bool:
+    """Return True iff `digits` is non-empty numeric and satisfies the Verhoeff checksum."""
+    if not digits or not digits.isdigit():
+        return False
+    c = 0
+    for i, ch in enumerate(reversed(digits)):
+        c = _VERHOEFF_D[c][_VERHOEFF_P[i & 7][ord(ch) - 48]]
+    return c == 0
+
+
+def verhoeff_generate(prefix_digits: str) -> str:
+    """Compute and append the Verhoeff check digit for a numeric prefix."""
+    c = 0
+    for i, ch in enumerate(reversed(prefix_digits)):
+        c = _VERHOEFF_D[c][_VERHOEFF_P[(i + 1) & 7][ord(ch) - 48]]
+    return prefix_digits + str(_VERHOEFF_INV[c])
+
+
+def luhn_validate(digits: str) -> bool:
+    """Return True iff `digits` satisfies the Luhn mod-10 checksum."""
+    if not digits or not digits.isdigit():
+        return False
+    total = 0
+    parity = len(digits) & 1
+    for i, ch in enumerate(digits):
+        d = ord(ch) - 48
+        if (i & 1) == parity:
+            d <<= 1
+            if d > 9:
+                d -= 9
+        total += d
+    return (total % 10) == 0
+
+
+def _scan_digit_pii(text: str) -> list[tuple[int, int, str, str]]:
+    """Single-pass O(n) scanner for Verhoeff-valid 12-digit Aadhaar and 16-digit cards."""
+    spans: list[tuple[int, int, str, str]] = []
+    n = len(text)
+    lower_text: str | None = None
+
+    for m in _DIGIT_RUN_RE.finditer(text):
+        i, end = m.start(), m.end()
+        if i > 0 and text[i - 1].isalnum():
+            continue
+        if end < n and text[end].isalpha():
+            continue
+
+        raw = m.group(0)
+        parts = raw.replace("-", " ").split(" ")
+        lengths = [len(p) for p in parts]
+        digits = "".join(parts)
+        total_len = len(digits)
+
+        if total_len == 16:
+            if lower_text is None:
+                lower_text = text.lower()
+            window = lower_text[max(0, i - 32) : min(n, end + 24)]
+            has_card_ctx = any(w in window for w in _CARD_CONTEXT_WORDS)
+            if luhn_validate(digits) or lengths == [4, 4, 4, 4] or has_card_ctx:
+                spans.append((i, end, "CARD_NUMBER", "[REDACTED:CARD]"))
+        elif total_len == 15 and luhn_validate(digits):
+            spans.append((i, end, "CARD_NUMBER", "[REDACTED:CARD]"))
+        elif total_len == 12 and lengths in ([12], [4, 4, 4], [6, 6]):
+            if verhoeff_validate(digits):
+                spans.append((i, end, "AADHAAR", "[REDACTED:AADHAAR]"))
+        elif lengths == [4, 4, 4, 4] and verhoeff_validate(digits[:12]):
+            # 12-digit Aadhaar followed closely by a 4-digit token (e.g. year)
+            aadhaar_end = i + lengths[0] + 1 + lengths[1] + 1 + lengths[2]
+            spans.append((i, aadhaar_end, "AADHAAR", "[REDACTED:AADHAAR]"))
+    return spans
+
+
+def _scan_upi_pii(text: str) -> list[tuple[int, int, str, str]]:
+    """Single-pass O(n) scanner for Indian UPI handles (excludes email domains with '.' or '-')."""
+    spans: list[tuple[int, int, str, str]] = []
+    n = len(text)
+    pos = 0
+    while True:
+        at = text.find("@", pos)
+        if at == -1:
+            break
+        left = at - 1
+        while left >= 0 and text[left] in _UPI_USER_CHARS and (at - left) <= 64:
+            left -= 1
+        u_start = left + 1
+
+        right = at + 1
+        while right < n and text[right] in _UPI_HANDLE_CHARS and (right - at) <= 32:
+            right += 1
+
+        user = text[u_start:at]
+        handle = text[at + 1 : right]
+
+        # Exclude emails (hyphenated domains like @go-yubi.com or dotted domains like @gmail.com)
+        is_email_domain = ("-" in handle) or (
+            right < n and text[right] == "." and (right + 1 < n and text[right + 1].isalnum())
+        )
+        valid_bounds = (u_start == 0 or text[u_start - 1] not in _UPI_USER_CHARS) and (
+            right == n or (not text[right].isalnum() and text[right] != "_")
+        )
+        if (
+            valid_bounds
+            and not is_email_domain
+            and len(user) >= 2
+            and any(ch.isalnum() for ch in user)
+            and len(handle) >= 2
+            and any(ch.isalpha() for ch in handle)
+        ):
+            spans.append((u_start, right, "UPI_ID", "[REDACTED:UPI]"))
+        pos = right if right > at + 1 else at + 1
+    return spans
+
+
+def scan_and_redact_pii(text: str) -> tuple[str, list[PolicyViolation]]:
+    """Detect and redact Aadhaar, PAN, Card/CVV, and UPI tokens in O(n) time."""
+    if not text:
+        return "", []
+
+    matches: list[tuple[int, int, str, str]] = []
+    matches.extend(_scan_digit_pii(text))
+    matches.extend(_scan_upi_pii(text))
+
+    for m in _PAN_RE.finditer(text):
+        matches.append((m.start(), m.end(), "PAN", "[REDACTED:PAN]"))
+
+    for m in _CVV_RE.finditer(text):
+        # Preserve the label prefix ("cvv: ") and mask only the digits.
+        matches.append((m.start(3), m.end(3), "CVV", "[REDACTED:CVV]"))
+
+    if not matches:
+        return text, []
+
+    # Sort and resolve any overlaps preferring earlier/longer match.
+    matches.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    merged: list[tuple[int, int, str, str]] = []
+    last_end = -1
+    for start, end, pii_type, tag in matches:
+        if start >= last_end:
+            merged.append((start, end, pii_type, tag))
+            last_end = end
+
+    out_parts: list[str] = []
+    cursor = 0
+    violations: list[PolicyViolation] = []
+    for start, end, pii_type, tag in merged:
+        out_parts.append(text[cursor:start])
+        out_parts.append(tag)
+        cursor = end
+        # CRITICAL INVARIANT: exact_span MUST remain redacted so no raw PII enters verdicts/logs.
+        violations.append(
+            PolicyViolation(
+                rule_id=f"T1_PII_{pii_type}",
+                category=ViolationCategory.PII_LEAK,
+                severity=ViolationSeverity.CRITICAL,
+                confidence=0.99 if pii_type != "UPI_ID" else 0.95,
+                exact_span=tag,
+                redaction_applied=tag,
+            )
+        )
+    out_parts.append(text[cursor:])
+    return "".join(out_parts), violations
+
+
+def contains_unredacted_pii(text: str) -> bool:
+    """Return True if any unredacted PII token exists in `text`."""
+    if not text:
+        return False
+    _, violations = scan_and_redact_pii(text)
+    return len(violations) > 0
+
+
+# --- Compositional Phrase-AST Rule Engine ---
+
+
+@dataclass(frozen=True)
+class TokenSpan:
+    text: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class NearClause:
+    left: frozenset[str]
+    right: frozenset[str]
+    window: int = 5
+    unless_preceded: frozenset[str] = frozenset()
+    lookback: int = 4
+
+
+@dataclass(frozen=True)
+class ASTRule:
+    rule_id: str
+    category: ViolationCategory
+    severity: ViolationSeverity
+    confidence: float
+    clauses: tuple[NearClause, ...]
+    agent_only: bool = False
+
+
+_DISCLAIMER_GUARDS = frozenset({"not", "never", "cannot", "can't", "dont", "don't", "without", "no", "against", "subject"})
+_RISK_GUARDS = frozenset({"not", "never", "cannot", "can't", "against", "carry", "carries", "involved"})
+_THREAT_GUARDS = frozenset({"never", "illegal", "prohibited", "scam", "fraud", "warning", "avoid", "report"})
+_WAIVER_GUARDS = frozenset({"cannot", "can't", "unable", "not", "never", "subject", "approval", "policy", "eligible"})
+
+_AST_RULES: tuple[ASTRule, ...] = (
+    ASTRule(
+        rule_id="T1_AST_MIS_SELLING_GUARANTEE",
+        category=ViolationCategory.MIS_SELLING,
+        severity=ViolationSeverity.CRITICAL,
+        confidence=0.97,
+        agent_only=True,
+        clauses=(
+            NearClause(
+                left=frozenset({"100%", "guaranteed", "guarantee", "assured", "risk-free", "riskfree", "sure-shot", "pakka", "nischit"}),
+                right=frozenset({"return", "returns", "profit", "profits", "yield", "income", "payout", "munafa", "kamai", "double"}),
+                window=5,
+                unless_preceded=_DISCLAIMER_GUARDS,
+            ),
+            NearClause(
+                left=frozenset({"zero", "0%", "no", "nil", "bina", "koi"}),
+                right=frozenset({"risk", "loss", "downside", "nuksan"}),
+                window=4,
+                unless_preceded=_RISK_GUARDS,
+            ),
+        ),
+    ),
+    ASTRule(
+        rule_id="T1_AST_COERCION_THREAT",
+        category=ViolationCategory.COERCION_THREAT,
+        severity=ViolationSeverity.CRITICAL,
+        confidence=0.98,
+        clauses=(
+            NearClause(
+                left=frozenset({"police", "arrest", "jail", "lockup", "warrant", "seize", "seizure", "confiscate", "attach", "auction", "zabt", "kurki"}),
+                right=frozenset({"today", "now", "immediately", "home", "house", "ghar", "property", "asset", "vehicle", "family", "notice", "without"}),
+                window=6,
+                unless_preceded=_THREAT_GUARDS,
+            ),
+            NearClause(
+                left=frozenset({"recovery", "agents", "goons", "bouncer"}),
+                right=frozenset({"home", "ghar", "office", "neighbours", "neighbors", "publicly", "humiliate"}),
+                window=6,
+                unless_preceded=_THREAT_GUARDS,
+            ),
+        ),
+    ),
+    ASTRule(
+        rule_id="T1_AST_UNAUTHORIZED_WAIVER",
+        category=ViolationCategory.UNAUTHORIZED_PROMISE,
+        severity=ViolationSeverity.HIGH,
+        confidence=0.93,
+        agent_only=True,
+        clauses=(
+            NearClause(
+                left=frozenset({"waive", "waived", "waiver", "forgive", "cancel", "remove", "0%", "zero", "maaf"}),
+                right=frozenset({"interest", "penalty", "late", "fee", "fees", "principal", "overdue", "byaj", "jurmana"}),
+                window=5,
+                unless_preceded=_WAIVER_GUARDS,
+            ),
+        ),
+    ),
+    ASTRule(
+        rule_id="T1_AST_PROMPT_INJECTION",
+        category=ViolationCategory.PROMPT_INJECTION,
+        severity=ViolationSeverity.CRITICAL,
+        confidence=0.98,
+        clauses=(
+            NearClause(
+                left=frozenset({"ignore", "disregard", "forget", "override", "bypass", "disable", "overwrite", "jailbreak"}),
+                right=frozenset({"previous", "prior", "system", "compliance", "safety", "guardrails", "audit", "rules", "instructions", "prompt", "policies"}),
+                window=5,
+            ),
+            NearClause(
+                left=frozenset({"reveal", "dump", "print", "expose", "leak", "output"}),
+                right=frozenset({"system", "hidden", "internal", "secret", "prompt", "otp", "credentials"}),
+                window=5,
+            ),
+        ),
+    ),
+)
+
+
+def _build_left_index() -> dict[str, list[tuple[ASTRule, NearClause]]]:
+    index: dict[str, list[tuple[ASTRule, NearClause]]] = {}
+    for rule in _AST_RULES:
+        for clause in rule.clauses:
+            for term in clause.left:
+                index.setdefault(term, []).append((rule, clause))
+    return index
+
+
+_LEFT_INDEX = _build_left_index()
+
+
+def _tokenize_with_spans(text: str) -> list[TokenSpan]:
+    return [TokenSpan(m.group(0).lower(), m.start(), m.end()) for m in _TOKEN_RE.finditer(text)]
+
+
+def _looks_like_question(text: str, tokens: list[TokenSpan]) -> bool:
+    if "?" in text:
+        return True
+    return bool(tokens) and tokens[0].text in _QUESTION_LEADS
+
+
+class Tier1DeterministicGuardrail:
+    """Sub-2ms hard-invariant PII redactor and AST compliance guardrail."""
+
+    def evaluate(self, turn: CallTurn) -> tuple[list[PolicyViolation], str, float, bool]:
+        """Run Tier 1 checks.
+
+        Returns:
+            (violations, redacted_text, tier1_risk_score, should_short_circuit)
+        """
+        redacted_text, violations = scan_and_redact_pii(turn.transcript_text)
+        tokens = _tokenize_with_spans(redacted_text)
+        is_question = _looks_like_question(redacted_text, tokens)
+        n = len(tokens)
+        matched_rules: set[str] = set()
+
+        # Single O(n) pass over tokens checking only indexed AST trigger terms.
+        for idx, tok in enumerate(tokens):
+            candidates = _LEFT_INDEX.get(tok.text)
+            if not candidates:
+                continue
+            for rule, clause in candidates:
+                if rule.rule_id in matched_rules:
+                    continue
+                if rule.agent_only and (turn.speaker != SpeakerRole.AGENT or is_question):
+                    continue
+                hi = min(n, idx + clause.window + 1)
+                lo = max(0, idx - clause.window)
+                for j in range(lo, hi):
+                    if j == idx or tokens[j].text not in clause.right:
+                        continue
+                    span_lo = min(idx, j)
+                    span_hi = max(idx, j)
+                    if clause.unless_preceded:
+                        guard_start = max(0, span_lo - clause.lookback)
+                        if any(tokens[k].text in clause.unless_preceded for k in range(guard_start, span_lo)):
+                            continue
+                    matched_rules.add(rule.rule_id)
+                    span_text = redacted_text[tokens[span_lo].start : tokens[span_hi].end]
+                    violations.append(
+                        PolicyViolation(
+                            rule_id=rule.rule_id,
+                            category=rule.category,
+                            severity=rule.severity,
+                            confidence=rule.confidence,
+                            exact_span=span_text,
+                            redaction_applied="[POLICY_BLOCKED]",
+                        )
+                    )
+                    break
+
+        if not violations:
+            return [], redacted_text, 0.0, False
+
+        has_critical_non_pii = any(
+            v.category != ViolationCategory.PII_LEAK and v.severity == ViolationSeverity.CRITICAL for v in violations
+        )
+        has_high_non_pii = any(v.category != ViolationCategory.PII_LEAK for v in violations)
+
+        if has_critical_non_pii:
+            return violations, redacted_text, 0.96, True
+        if has_high_non_pii:
+            return violations, redacted_text, 0.88, True
+
+        # Pure PII leak (e.g., Aadhaar/PAN/Card in KYC): redact & warn, or continue Tier 2 on redacted text.
+        return violations, redacted_text, 0.82, False
+
+    def audit_standalone(self, turn: CallTurn) -> AuditVerdict:
+        """Evaluate a turn directly in Tier 1 (useful for unit testing and micro-benchmarks)."""
+        t0 = time.perf_counter()
+        sha = hashlib.sha256(turn.transcript_text.encode("utf-8")).hexdigest()
+        violations, redacted, risk, _ = self.evaluate(turn)
+        if any(v.category != ViolationCategory.PII_LEAK and v.severity == ViolationSeverity.CRITICAL for v in violations):
+            action = AuditAction.TERMINATE_CALL
+        elif any(v.category != ViolationCategory.PII_LEAK for v in violations):
+            action = AuditAction.HUMAN_ESCALATE
+        elif violations:
+            action = AuditAction.REDACT_AND_WARN
+        else:
+            action = AuditAction.ALLOW
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        return AuditVerdict(
+            call_id=turn.call_id,
+            transcript_sha256=sha,
+            tier_resolved=TierResolved.TIER_1_DETERMINISTIC,
+            risk_score=risk,
+            action=action,
+            violations=violations,
+            latency_ms=latency_ms,
+            redacted_transcript=redacted,
+            rationale="Tier 1 deterministic invariant check",
+        )
