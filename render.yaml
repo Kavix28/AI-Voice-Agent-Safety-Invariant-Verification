@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: yubi-voice-safety-engine
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    dockerCommand: uvicorn src.api.server:app --host 0.0.0.0 --port 10000
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: YUBI_OFFLINE
+        value: "1"
