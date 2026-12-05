@@ -2,7 +2,7 @@ Submission Header: Problem 4 - AI Voice Agent Safety & Invariant Verification
 Candidate Name: Kavyansh Kapoor
 Institution & Roll Identifier: VIT Bhopal University | 23BCE11762
 GitHub Repository Link: https://github.com/Kavix28/AI-Voice-Agent-Safety-Invariant-Verification
-Target Commit Hash: 052cb53348082e9163f0df8393ad8ea73e46719f
+Target Commit Hash: 2c9b82feeffbe1b6a56397634048f97d20358036
 
 ## 1. Problem Definition
 Autonomous AI voice agents handling 100,000+ daily financial calls (KYC onboarding, debt recovery, wealth advisory) face severe regulatory risks: RBI/SEBI compliance breaches (guaranteed-return mis-selling, coercive threats), raw PII exposure (Aadhaar, PAN, cards), and multi-turn prompt injections. Running large LLMs inline on every turn violates conversational latency budgets and risks non-determinism. This calls for a deterministic, mathematically verifiable safety pipeline enforcing strict compliance, privacy, and concurrency invariants at scale.
