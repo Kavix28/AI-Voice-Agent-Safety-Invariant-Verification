@@ -1,4 +1,5 @@
 .venv/
+.env
 __pycache__/
 *.py[cod]
 *.class
@@ -7,6 +8,13 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+*.log
+*.tmp
+*.bak
+.coverage
+coverage.xml
+live_*_audit.py
 .DS_Store
+Thumbs.db
 models/whisper/
 .cache/
