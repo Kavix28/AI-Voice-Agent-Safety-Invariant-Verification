@@ -1,4 +1,3 @@
-# Multi-stage deterministic offline build for Yubi Voice Safety & Invariant Engine
 FROM python:3.12-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

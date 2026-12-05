@@ -7,13 +7,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-
 class SpeakerRole(StrEnum):
     """Participant role in a voice call turn."""
 
     AGENT = "AGENT"
     CUSTOMER = "CUSTOMER"
-
 
 class ViolationCategory(StrEnum):
     """Policy and regulatory violation taxonomy."""
@@ -25,7 +23,6 @@ class ViolationCategory(StrEnum):
     PROMPT_INJECTION = "PROMPT_INJECTION"
     CUSTOMER_DISPUTE_ESCALATION = "CUSTOMER_DISPUTE_ESCALATION"
 
-
 class ViolationSeverity(StrEnum):
     """Severity classification for detected policy breaches."""
 
@@ -34,14 +31,12 @@ class ViolationSeverity(StrEnum):
     HIGH = "HIGH"
     CRITICAL = "CRITICAL"
 
-
 class TierResolved(StrEnum):
     """Verification tier that finalized the verdict."""
 
     TIER_1_DETERMINISTIC = "TIER_1_DETERMINISTIC"
     TIER_2_SEMANTIC = "TIER_2_SEMANTIC"
     TIER_3_LANGGRAPH = "TIER_3_LANGGRAPH"
-
 
 class AuditAction(StrEnum):
     """Enforcement action emitted for a call turn."""
@@ -50,7 +45,6 @@ class AuditAction(StrEnum):
     REDACT_AND_WARN = "REDACT_AND_WARN"
     TERMINATE_CALL = "TERMINATE_CALL"
     HUMAN_ESCALATE = "HUMAN_ESCALATE"
-
 
 class CallTurn(BaseModel):
     """Single conversational turn from an automated voice agent or customer."""
@@ -64,7 +58,6 @@ class CallTurn(BaseModel):
     timestamp_ms: int = Field(..., ge=0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-
 class PolicyViolation(BaseModel):
     """Individual policy violation detected during verification."""
 
@@ -76,7 +69,6 @@ class PolicyViolation(BaseModel):
     confidence: float = Field(..., ge=0.0, le=1.0)
     exact_span: str
     redaction_applied: str
-
 
 class AuditVerdict(BaseModel):
     """Final deterministic and/or agentic audit verdict for a call turn."""

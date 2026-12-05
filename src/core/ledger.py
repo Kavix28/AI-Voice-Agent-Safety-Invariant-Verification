@@ -11,7 +11,6 @@ from pydantic import BaseModel, ConfigDict
 from src.core.models import AuditAction, AuditVerdict, TierResolved
 from src.engine.tier1_deterministic import contains_unredacted_pii, scan_and_redact_pii
 
-
 class LedgerEntry(BaseModel):
     """Immutable hash-chained entry stored in the audit ledger."""
 
@@ -24,7 +23,6 @@ class LedgerEntry(BaseModel):
     verdict: AuditVerdict
     prev_hash: str
     entry_hash: str
-
 
 def _scrub_verdict(verdict: AuditVerdict) -> AuditVerdict:
     """Defense-in-depth scrub guaranteeing zero raw PII can ever persist in the ledger."""
@@ -55,7 +53,6 @@ def _scrub_verdict(verdict: AuditVerdict) -> AuditVerdict:
         }
     )
 
-
 def _compute_entry_hash(
     seq: int,
     call_id: str,
@@ -64,17 +61,14 @@ def _compute_entry_hash(
     verdict: AuditVerdict,
     prev_hash: str,
 ) -> str:
-    # Exclude wall-clock latency_ms so re-evaluating identical calls yields bit-for-bit identical hash chains.
     deterministic_verdict = verdict.model_dump_json(exclude={"latency_ms"})
     payload = f"{prev_hash}|{seq}|{call_id}|{turn_index}|{transcript_sha256}|{deterministic_verdict}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
 
 class AuditLedger:
     """Idempotent append-only ledger keyed by (call_id, turn_index, transcript_sha256)."""
 
     def __init__(self, max_recent_cache: int | None = None) -> None:
-        # ponytail: single RLock protects in-memory append-only ledger; partition by call_id shard if >100k RPS needed.
         self._lock = threading.RLock()
         self._entries: list[LedgerEntry] = []
         self._index: dict[tuple[str, int, str], LedgerEntry] = {}

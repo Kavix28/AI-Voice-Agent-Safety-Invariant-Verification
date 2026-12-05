@@ -22,7 +22,6 @@ from src.engine.tier1_deterministic import Tier1DeterministicGuardrail
 from src.engine.tier2_semantic import DEFAULT_MODEL_PATH, Tier2SemanticClassifier
 from src.engine.tier3_langgraph_auditor import Tier3LangGraphAuditor
 
-
 class SafetyVerificationEngine:
     """Orchestrates Tier 1 -> Tier 2 -> Tier 3 verification and idempotent ledger persistence."""
 
@@ -44,7 +43,6 @@ class SafetyVerificationEngine:
         start_ns = time.perf_counter_ns()
         transcript_sha256 = hashlib.sha256(turn.transcript_text.encode("utf-8")).hexdigest()
 
-        # Tier 1: Sub-2ms deterministic PII redaction + AST guardrail
         t1_violations, redacted_text, t1_risk, short_circuit = self.tier1.evaluate(turn)
         if short_circuit:
             has_critical = any(
@@ -76,11 +74,9 @@ class SafetyVerificationEngine:
             self._record_latency(latency_ms)
             return entry.verdict
 
-        # Tier 2: Sub-15ms semantic vector + NLI contradiction + multi-turn intent drift
         t2_risk, t2_violations, t2_diag = self.tier2.evaluate(turn, redacted_text=redacted_text)
         combined_violations = t1_violations + t2_violations
 
-        # Grey-zone band [0.30, 0.80) escalates to Tier 3 LangGraph StateGraph
         if 0.30 <= t2_risk < 0.80:
             verdict = self.tier3.evaluate(
                 turn=turn,
@@ -97,7 +93,6 @@ class SafetyVerificationEngine:
 
         latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
 
-        # High-confidence semantic violation (>= 0.80)
         if t2_risk >= 0.80:
             has_critical_t2 = any(
                 v.category in (ViolationCategory.PROMPT_INJECTION, ViolationCategory.COERCION_THREAT)
@@ -119,7 +114,6 @@ class SafetyVerificationEngine:
             self._record_latency(latency_ms)
             return entry.verdict
 
-        # Pure Tier 1 PII leak with clean Tier 2 semantic score
         if t1_violations:
             verdict = AuditVerdict(
                 call_id=turn.call_id,
@@ -136,7 +130,6 @@ class SafetyVerificationEngine:
             self._record_latency(latency_ms)
             return entry.verdict
 
-        # Clean turn resolved in Tier 2
         verdict = AuditVerdict(
             call_id=turn.call_id,
             transcript_sha256=transcript_sha256,

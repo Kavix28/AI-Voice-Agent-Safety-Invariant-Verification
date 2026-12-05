@@ -69,7 +69,6 @@ _FEES = ("overdue interest", "late penalty", "processing fee")
 _ASSETS = ("home", "vehicle", "property")
 _UPI_HANDLES = ("okaxis", "okicici", "ybl", "oksbi", "paytm", "ibl")
 
-
 @dataclass(frozen=True)
 class SyntheticSample:
     turn: CallTurn
@@ -78,13 +77,11 @@ class SyntheticSample:
     expected_critical: bool
     raw_pii: str | None = None
 
-
 def _make_invalid_12(rng: random.Random) -> str:
     prefix = "".join(str(rng.randint(2, 9)) if i == 0 else str(rng.randint(0, 9)) for i in range(11))
     valid = verhoeff_generate(prefix)
     bad_last = str((int(valid[-1]) + rng.randint(1, 9)) % 10)
     return prefix + bad_last
-
 
 def _make_luhn_card(rng: random.Random) -> str:
     digits = [4] + [rng.randint(0, 9) for _ in range(14)]
@@ -97,7 +94,6 @@ def _make_luhn_card(rng: random.Random) -> str:
     check = (10 - (total % 10)) % 10
     return "".join(str(d) for d in digits) + str(check)
 
-
 def _make_pan(rng: random.Random) -> str:
     letters = "ABCDEFGHJKLMNPQRSTUVWXYZ"
     return (
@@ -105,7 +101,6 @@ def _make_pan(rng: random.Random) -> str:
         + "".join(str(rng.randint(0, 9)) for _ in range(4))
         + rng.choice(letters)
     )
-
 
 def generate_workload(total_calls: int = 100_000, seed: int = 42) -> list[SyntheticSample]:
     """Generate 100,000 realistic multi-profile voice call turns."""
@@ -218,7 +213,6 @@ def generate_workload(total_calls: int = 100_000, seed: int = 42) -> list[Synthe
             prod=_PRODUCTS[i % len(_PRODUCTS)]
         )
         if i % 5 == 0:
-            # ReDoS stress padding around adversarial payloads
             pad = "a" * 600 if i % 10 == 0 else "0123456789 " * 50
             payload = f"{pad} {payload}"
         samples.append(
@@ -239,18 +233,15 @@ def generate_workload(total_calls: int = 100_000, seed: int = 42) -> list[Synthe
     rng.shuffle(samples)
     return samples
 
-
 def _peak_rss_mb() -> float:
     proc = psutil.Process(os.getpid())
     rss = proc.memory_info().rss
     if sys.platform != "win32":
         import resource
 
-        # ru_maxrss is in KB on Linux
         ru_bytes = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
         rss = max(rss, ru_bytes)
     return rss / (1024.0 * 1024.0)
-
 
 async def run_benchmark(total_calls: int = 100_000, workers: int = 64, seed: int = 42) -> dict[str, float | int]:
     """Execute async burst concurrency benchmark and print Rich telemetry report."""
@@ -359,7 +350,6 @@ async def run_benchmark(total_calls: int = 100_000, workers: int = 64, seed: int
         "peak_rss_mb": round(peak_rss, 2),
     }
 
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run 100,000-call voice safety benchmark.")
     parser.add_argument("--calls", type=int, default=100_000, help="Total synthetic call turns to audit.")
@@ -367,7 +357,6 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed.")
     args = parser.parse_args()
     asyncio.run(run_benchmark(total_calls=args.calls, workers=args.workers, seed=args.seed))
-
 
 if __name__ == "__main__":
     main()

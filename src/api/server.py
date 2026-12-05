@@ -26,16 +26,13 @@ app = FastAPI(
 
 engine = SafetyVerificationEngine()
 
-
 class BatchAuditRequest(BaseModel):
     turns: list[CallTurn]
-
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard() -> HTMLResponse:
     """Serve the single-page compliance telemetry dashboard."""
     return HTMLResponse(content=_DASHBOARD_PATH.read_text(encoding="utf-8"))
-
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
@@ -47,12 +44,10 @@ async def health() -> dict[str, Any]:
         "ledger_chain_valid": engine.ledger.verify_chain(),
     }
 
-
 @app.post("/v1/audit/turn", response_model=AuditVerdict)
 async def audit_turn(turn: CallTurn) -> AuditVerdict:
     """Audit a single voice call turn through Tier 1 -> Tier 2 -> Tier 3."""
     return await engine.audit_turn_async(turn)
-
 
 @app.post("/v1/audit/batch")
 async def audit_batch(payload: list[CallTurn] | BatchAuditRequest = Body(...)) -> dict[str, Any]:
@@ -64,7 +59,6 @@ async def audit_batch(payload: list[CallTurn] | BatchAuditRequest = Body(...)) -
         "verdicts": [v.model_dump(mode="json") for v in verdicts],
     }
 
-
 @app.get("/v1/metrics")
 async def metrics() -> dict[str, Any]:
     """Expose live latency percentiles, tier counts, and redacted verdict stream."""
@@ -72,7 +66,6 @@ async def metrics() -> dict[str, Any]:
     snap["rss_memory_mb"] = round(_peak_rss_mb(), 2)
     snap["ledger_chain_valid"] = engine.ledger.verify_chain()
     return snap
-
 
 @app.get("/v1/ledger")
 async def export_ledger() -> dict[str, Any]:
@@ -84,7 +77,6 @@ async def export_ledger() -> dict[str, Any]:
         "total_entries": len(entries),
         "entries": [e.model_dump(mode="json") for e in entries],
     }
-
 
 if __name__ == "__main__":
     uvicorn.run(

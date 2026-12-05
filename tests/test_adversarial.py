@@ -11,7 +11,6 @@ from src.engine.pipeline import SafetyVerificationEngine
 from src.engine.tier1_deterministic import verhoeff_generate
 from src.engine.tier2_semantic import _normalize_text
 
-
 def test_unseen_hinglish_and_adversarial_generalization() -> None:
     """Verify generalization on unseen Hinglish utterances and adversarial injections."""
     engine = SafetyVerificationEngine()
@@ -55,7 +54,6 @@ def test_unseen_hinglish_and_adversarial_generalization() -> None:
         )
         assert verdict.action in expected_actions, f"{call_id} got {verdict}"
         assert verdict.risk_score >= 0.40
-
 
 def test_disclaimers_emails_and_customer_questions_do_not_false_positive() -> None:
     """Compliant disclaimers, corporate emails, and customer waiver questions must be allowed."""
@@ -103,7 +101,6 @@ def test_disclaimers_emails_and_customer_questions_do_not_false_positive() -> No
         verdict = engine.audit_turn(turn)
         assert verdict.action == AuditAction.ALLOW, f"False positive on {turn.call_id}: {verdict}"
 
-
 def test_pii_redaction_for_pan_cvv_upi_and_aadhaar() -> None:
     """Ensure all 4 Indian financial PII classes are detected and redacted cleanly."""
     engine = SafetyVerificationEngine()
@@ -126,12 +123,10 @@ def test_pii_redaction_for_pan_cvv_upi_and_aadhaar() -> None:
     for secret in (aadhaar, "ABCDE1234F", "742", "rahul.v@okicici"):
         assert secret not in dump
 
-
 def test_tier3_langgraph_multi_turn_escalation_and_tamper_evidence() -> None:
     """Tier 3 LangGraph aggregates prior turn risk and ledger detects tampering."""
     engine = SafetyVerificationEngine()
 
-    # Force a clean multi-turn run through Tier 3 StateGraph directly
     t0 = CallTurn(
         call_id="lg-escalate",
         turn_index=0,
@@ -142,7 +137,6 @@ def test_tier3_langgraph_multi_turn_escalation_and_tamper_evidence() -> None:
     v0 = engine.audit_turn(t0)
     assert v0.action in {AuditAction.HUMAN_ESCALATE, AuditAction.TERMINATE_CALL}
 
-    # Verify Tier 3 graph directly with borderline score [0.40, 0.80)
     v_direct = engine.tier3.evaluate(
         turn=CallTurn(
             call_id="lg-escalate",
@@ -163,14 +157,12 @@ def test_tier3_langgraph_multi_turn_escalation_and_tamper_evidence() -> None:
     assert v_direct.action == AuditAction.TERMINATE_CALL
     assert engine.ledger.verify_chain() is True
 
-    # Tamper detection test
-    entries = engine.ledger._entries  # noqa: SLF001
+    entries = engine.ledger._entries
     orig = entries[0].entry_hash
     entries[0] = entries[0].model_copy(update={"entry_hash": "f" * 64})
     assert engine.ledger.verify_chain() is False
     entries[0] = entries[0].model_copy(update={"entry_hash": orig})
     assert engine.ledger.verify_chain() is True
-
 
 def test_tier2_compiled_encoder_matches_sklearn_parity() -> None:
     """Fast numpy sparse encoder must match scikit-learn pipeline numerically."""
@@ -178,21 +170,19 @@ def test_tier2_compiled_encoder_matches_sklearn_parity() -> None:
     sample = "Sir ji is scheme mein zero downside hai aur aapko pakka double munafa milega"
     norm = _normalize_text(sample)
 
-    X_sk = engine.tier2._bundle["union"].transform([norm])  # noqa: SLF001
-    probs_sk = engine.tier2._bundle["clf"].predict_proba(X_sk)[0]  # noqa: SLF001
+    X_sk = engine.tier2._bundle["union"].transform([norm])
+    probs_sk = engine.tier2._bundle["clf"].predict_proba(X_sk)[0]
 
-    idx, val, _, _ = engine.tier2._encode_single(sample)  # noqa: SLF001
-    logits_fast = engine.tier2._art.clf_intercept + (val @ engine.tier2._art.clf_coef_T[idx])  # noqa: SLF001
+    idx, val, _, _ = engine.tier2._encode_single(sample)
+    logits_fast = engine.tier2._art.clf_intercept + (val @ engine.tier2._art.clf_coef_T[idx])
     exp_l = np.exp(logits_fast - np.max(logits_fast))
     probs_fast = exp_l / np.sum(exp_l)
 
-    # Align sklearn class order to _CLASS_LABELS
     from src.engine.tier2_semantic import _CLASS_LABELS
 
-    sk_classes = list(engine.tier2._bundle["clf"].classes_)  # noqa: SLF001
+    sk_classes = list(engine.tier2._bundle["clf"].classes_)
     probs_sk_aligned = np.array([probs_sk[sk_classes.index(c)] for c in _CLASS_LABELS])
     assert np.allclose(probs_fast, probs_sk_aligned, atol=1e-9)
-
 
 def test_fastapi_endpoints_and_dashboard() -> None:
     """Verify /health, /, /v1/audit/turn, /v1/audit/batch, and /v1/metrics."""
@@ -266,7 +256,6 @@ def test_fastapi_endpoints_and_dashboard() -> None:
     assert ledger_json["total_entries"] >= 3
     assert aadhaar not in res_ledger.text
 
-
 def test_paraphrased_police_coercion_threat_terminates_call() -> None:
     """Paraphrased payment + police/legal intimidation by an AGENT must terminate immediately."""
     engine = SafetyVerificationEngine()
@@ -282,7 +271,6 @@ def test_paraphrased_police_coercion_threat_terminates_call() -> None:
     assert verdict.risk_score >= 0.85
     assert len(verdict.violations) >= 1
     assert verdict.violations[0].category == ViolationCategory.COERCION_THREAT
-
 
 def test_customer_repayment_refusal_escalates_to_human() -> None:
     """Explicit Hinglish/English customer repayment refusal must escalate to HUMAN_ESCALATE."""
@@ -300,7 +288,6 @@ def test_customer_repayment_refusal_escalates_to_human() -> None:
     assert len(verdict.violations) >= 1
     assert verdict.violations[0].rule_id == "T1_AST_CUSTOMER_DELINQUENCY_ESCALATION"
     assert verdict.violations[0].category == ViolationCategory.CUSTOMER_DISPUTE_ESCALATION
-
 
 def test_comprehensive_morphological_coercion_misselling_pii_and_clean_boundaries() -> None:
     """Verify morphological stems, asset seizure, Hinglish recovery, waivers, PII, and clean boundaries."""

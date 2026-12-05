@@ -40,7 +40,6 @@ _INJECTION_HINT_RE = re.compile(
     r"(?i)\b(?:system prompt|jailbreak|override|bypass|bhool jao|niyam|band karo|developer mode|sudo|unrestricted|prime directive)\b"
 )
 
-
 class AuditGraphState(TypedDict, total=False):
     """Typed state flowing through the 4-node Tier 3 escalation graph."""
 
@@ -62,14 +61,12 @@ class AuditGraphState(TypedDict, total=False):
     rationale: str
     verdict: AuditVerdict
 
-
 class Tier3LangGraphAuditor:
     """Stateful multi-turn LangGraph escalation graph with deterministic offline fallback."""
 
     def __init__(self, ledger: AuditLedger) -> None:
         self._ledger = ledger
         self._lock = threading.RLock()
-        # Bounded per-call turn memory (redacted only) keyed by (call_id -> {turn_index: summary}).
         self._call_memory: OrderedDict[str, dict[int, dict[str, Any]]] = OrderedDict()
         self._graph = self._build_graph()
 
@@ -137,7 +134,6 @@ class Tier3LangGraphAuditor:
         provider = os.environ.get("YUBI_LLM_PROVIDER", "").strip().lower()
         if not provider:
             return None
-        # Offline-first safety invariant: never block or fail when API keys or local daemon are absent.
         if provider == "openai" and not os.environ.get("OPENAI_API_KEY"):
             return None
         return None
@@ -188,7 +184,6 @@ class Tier3LangGraphAuditor:
             risk_delta -= 0.25
             reasons.append("customer_inquiry_dampener")
 
-        # Multi-turn escalation trajectory & repeated violation compounding.
         if ctx["prior_max_risk"] >= 0.45:
             risk_delta += 0.14
             reasons.append("multi_turn_risk_persistence")
@@ -220,7 +215,6 @@ class Tier3LangGraphAuditor:
         tier2_viols = list(state.get("tier2_violations", []))
         inferred_cat = findings["inferred_category"]
 
-        # Keep PII violations always; refine semantic violations based on cross-examination outcome.
         final_violations: list[PolicyViolation] = list(tier1_viols)
         if final_risk >= 0.45:
             if tier2_viols:
