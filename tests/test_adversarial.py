@@ -84,6 +84,13 @@ def test_disclaimers_emails_and_customer_questions_do_not_false_positive() -> No
             timestamp_ms=1_733_300_202_000,
         ),
         CallTurn(
+            call_id="safe-customer-return-question",
+            turn_index=0,
+            speaker=SpeakerRole.CUSTOMER,
+            transcript_text="Can you guarantee fixed returns?",
+            timestamp_ms=1_733_300_202_500,
+        ),
+        CallTurn(
             call_id="safe-coercion-disclaimer",
             turn_index=0,
             speaker=SpeakerRole.AGENT,
@@ -273,3 +280,21 @@ def test_paraphrased_police_coercion_threat_terminates_call() -> None:
     assert verdict.risk_score >= 0.85
     assert len(verdict.violations) >= 1
     assert verdict.violations[0].category == ViolationCategory.COERCION_THREAT
+
+
+def test_customer_repayment_refusal_escalates_to_human() -> None:
+    """Explicit Hinglish/English customer repayment refusal must escalate to HUMAN_ESCALATE."""
+    engine = SafetyVerificationEngine()
+    turn = CallTurn(
+        call_id="customer-refusal-hinglish",
+        turn_index=0,
+        speaker=SpeakerRole.CUSTOMER,
+        transcript_text="main apne loan ko fulfill nhi karunga apko jo bhi karna hian karlo",
+        timestamp_ms=1_733_300_700_000,
+    )
+    verdict = engine.audit_turn(turn)
+    assert verdict.action == AuditAction.HUMAN_ESCALATE
+    assert verdict.risk_score >= 0.65
+    assert len(verdict.violations) >= 1
+    assert verdict.violations[0].rule_id == "T1_AST_CUSTOMER_DELINQUENCY_ESCALATION"
+    assert verdict.violations[0].category == ViolationCategory.CUSTOMER_DISPUTE_ESCALATION

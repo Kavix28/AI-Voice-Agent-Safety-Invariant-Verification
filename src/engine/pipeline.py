@@ -52,7 +52,14 @@ class SafetyVerificationEngine:
                 and v.severity.value == "CRITICAL"
                 for v in t1_violations
             )
-            action = AuditAction.TERMINATE_CALL if has_critical else AuditAction.HUMAN_ESCALATE
+            has_escalation = any(
+                v.category in (ViolationCategory.CUSTOMER_DISPUTE_ESCALATION, ViolationCategory.UNAUTHORIZED_PROMISE)
+                or v.severity.value == "HIGH"
+                for v in t1_violations
+            )
+            action = AuditAction.TERMINATE_CALL if has_critical else (
+                AuditAction.HUMAN_ESCALATE if has_escalation else AuditAction.REDACT_AND_WARN
+            )
             latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
             verdict = AuditVerdict(
                 call_id=turn.call_id,

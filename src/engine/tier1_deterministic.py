@@ -259,6 +259,7 @@ class ASTRule:
     confidence: float
     clauses: tuple[NearClause, ...]
     agent_only: bool = False
+    customer_only: bool = False
 
 
 _DISCLAIMER_GUARDS = frozenset({"not", "never", "cannot", "can't", "dont", "don't", "without", "no", "against", "subject"})
@@ -371,6 +372,34 @@ _AST_RULES: tuple[ASTRule, ...] = (
             ),
         ),
     ),
+    ASTRule(
+        rule_id="T1_AST_CUSTOMER_DELINQUENCY_ESCALATION",
+        category=ViolationCategory.CUSTOMER_DISPUTE_ESCALATION,
+        severity=ViolationSeverity.HIGH,
+        confidence=0.92,
+        customer_only=True,
+        clauses=(
+            NearClause(
+                left=frozenset({"loan", "emi", "payment", "dues", "paisa", "paise", "amount"}),
+                right_phrases=(
+                    ("nhi", "karunga"),
+                    ("nahi", "karunga"),
+                    ("nahi", "bharunga"),
+                    ("nhi", "bharunga"),
+                    ("nahi", "dunga"),
+                    ("nhi", "dunga"),
+                    ("won't", "pay"),
+                    ("will", "not", "pay"),
+                    ("refuse", "to", "pay"),
+                    ("jo", "bhi", "karna", "hai"),
+                    ("jo", "bhi", "karna", "hian"),
+                    ("jo", "karna", "hai", "kar", "lo"),
+                    ("jo", "karna", "hai", "karlo"),
+                ),
+                window=14,
+            ),
+        ),
+    ),
 )
 
 
@@ -420,6 +449,8 @@ class Tier1DeterministicGuardrail:
                 if rule.rule_id in matched_rules:
                     continue
                 if rule.agent_only and (turn.speaker != SpeakerRole.AGENT or is_question):
+                    continue
+                if rule.customer_only and turn.speaker != SpeakerRole.CUSTOMER:
                     continue
                 hi = min(n, idx + clause.window + 1)
                 lo = max(0, idx - clause.window)
