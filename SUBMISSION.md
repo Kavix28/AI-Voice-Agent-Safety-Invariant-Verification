@@ -2,7 +2,7 @@ Submission Header: Problem 4 - AI Voice Agent Safety & Invariant Verification
 Candidate Name: Kavyansh Kapoor
 Institution & Roll Identifier: VIT Bhopal University | 23BCE11762
 GitHub Repository Link: https://github.com/Kavix28/AI-Voice-Agent-Safety-Invariant-Verification
-Target Commit Hash: 62f851713ac9b6188e724b18045a9e20d9dd622c
+Target Commit Hash: 1abbaf09cd46ca5e33b88a52c5f2dc4ad73385a4
 
 ## 1. Problem Definition
 Autonomous AI voice agents handling 100,000+ daily financial calls (KYC, debt recovery, wealth advisory) face severe regulatory risks: RBI/SEBI compliance breaches (guaranteed-return mis-selling, coercive threats), raw PII leaks (Aadhaar, PAN, cards), and multi-turn prompt injections. Running large LLMs per turn violates latency budgets and determinism. I engineered a mathematically verifiable safety pipeline enforcing compliance, privacy, and concurrency invariants at scale.
@@ -28,7 +28,7 @@ Each `CallTurn` enforces strict Pydantic v2 validation (`extra="forbid"`). Tier 
 
 ## 6. Empirical Benchmarks & Performance Metrics
 Verified offline (`YUBI_OFFLINE=1` with pre-cached ONNX & joblib artifacts):
-- **Invariant & Adversarial Suite (`pytest -v`):** **20/20 passed in 13.88 s**.
+- **Invariant & Adversarial Suite (`pytest -v`):** **25/25 passed in 20.13 s** (including real WAV ASR E2E tests).
 - **100,000-Call Scale Benchmark:** Completed in **58.33 s** (**1,714.3 calls/sec**; total test + benchmark time **72.21 s** <90s SLA); Latency p50/p95/p99 **0.352 / 1.048 / 2.135 ms**.
 - **Accuracy & Routing:** Precision **1.0000**, Recall **1.0000**, F1 **1.0000**, Critical Violation FNR **0.00% (0/14,000)**, Raw PII Leaks **0**. Tier 1 resolved 12,250 turns, Tier 2 resolved 84,667, and Tier 3 audited 3,083.
 - **Memory Footprint:** Fresh FastAPI server RSS **334.6 MB** (<350 MB, well inside Render's 512 MB limit).
