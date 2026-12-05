@@ -84,3 +84,15 @@ class AuditVerdict(BaseModel):
     latency_ms: float = Field(..., ge=0.0)
     redacted_transcript: str = Field(default="")
     rationale: str = Field(default="")
+
+
+class AudioAuditResponse(BaseModel):
+    """Response payload for multilingual audio upload transcription and safety audit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    detected_language: str
+    language_probability: float = Field(..., ge=0.0, le=1.0)
+    raw_transcript_redacted: str
+    asr_latency_ms: float = Field(..., ge=0.0)
+    verdict: AuditVerdict

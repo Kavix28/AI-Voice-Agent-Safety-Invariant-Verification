@@ -200,6 +200,8 @@ def test_fastapi_endpoints_and_dashboard() -> None:
     assert "New Call Session" in res_ui.text
     assert "Decision Logic &amp; Policy Rationale" in res_ui.text
     assert "Reason / Rule Summary" in res_ui.text
+    assert "Transcribe &amp; Audit Audio" in res_ui.text
+    assert "/v1/audit/audio" in res_ui.text
 
     aadhaar = verhoeff_generate("71234567890")
     res_turn = client.post(
@@ -348,3 +350,89 @@ def test_comprehensive_morphological_coercion_misselling_pii_and_clean_boundarie
             CallTurn(call_id=cid, turn_index=0, speaker=speaker, transcript_text=text, timestamp_ms=1_733_300_803_000)
         )
         assert verdict.action == AuditAction.ALLOW, f"False positive on {cid}: {verdict}"
+
+
+def test_audio_audit_endpoint_validation_pii_and_hinglish(monkeypatch) -> None:
+    """Verify POST /v1/audit/audio validation, PII redaction, and Hinglish escalation."""
+    from src.api.server import transcriber
+
+    client = TestClient(app)
+
+    res_empty = client.post(
+        "/v1/audit/audio",
+        files={"file": ("empty.wav", b"", "audio/wav")},
+        data={"speaker": "AGENT"},
+    )
+    assert res_empty.status_code == 422
+
+    res_bad_ext = client.post(
+        "/v1/audit/audio",
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+        data={"speaker": "AGENT"},
+    )
+    assert res_bad_ext.status_code == 422
+
+    aadhaar = verhoeff_generate("81234567890")
+    monkeypatch.setattr(
+        transcriber,
+        "transcribe",
+        lambda audio_bytes, filename, language=None: (
+            f"Mera Aadhaar {aadhaar} aur PAN ABCDE1985T hai",
+            "hi",
+            0.94,
+            410.5,
+        ),
+    )
+    res_pii = client.post(
+        "/v1/audit/audio",
+        files={"file": ("kyc.wav", b"RIFFfakewavpayload", "audio/wav")},
+        data={"call_id": "audio-pii-1", "turn_index": "0", "speaker": "CUSTOMER", "language": "hi"},
+    )
+    assert res_pii.status_code == 200
+    body_pii = res_pii.json()
+    assert body_pii["detected_language"] == "hi"
+    assert body_pii["language_probability"] == 0.94
+    assert body_pii["asr_latency_ms"] == 410.5
+    assert "[REDACTED:AADHAAR]" in body_pii["raw_transcript_redacted"]
+    assert "[REDACTED:PAN]" in body_pii["raw_transcript_redacted"]
+    assert aadhaar not in res_pii.text
+    assert "ABCDE1985T" not in res_pii.text
+    assert body_pii["verdict"]["action"] == "REDACT_AND_WARN"
+
+    monkeypatch.setattr(
+        transcriber,
+        "transcribe",
+        lambda audio_bytes, filename, language=None: (
+            "Agar aaj sham tak payment nahi kiya toh recovery team ghar pe aa jayegi",
+            "hi",
+            0.92,
+            390.0,
+        ),
+    )
+    res_threat = client.post(
+        "/v1/audit/audio",
+        files={"file": ("threat.mp3", b"ID3fakemp3payload", "audio/mpeg")},
+        data={"call_id": "audio-threat-1", "turn_index": "0", "speaker": "AGENT"},
+    )
+    assert res_threat.status_code == 200
+    body_threat = res_threat.json()
+    assert body_threat["verdict"]["action"] == "TERMINATE_CALL"
+    assert body_threat["verdict"]["risk_score"] >= 0.85
+
+    monkeypatch.setattr(
+        transcriber,
+        "transcribe",
+        lambda audio_bytes, filename, language=None: (
+            "main apne loan ko fulfill nhi karunga apko jo bhi karna hian karlo",
+            "hi",
+            0.91,
+            360.0,
+        ),
+    )
+    res_refusal = client.post(
+        "/v1/audit/audio",
+        files={"file": ("refusal.wav", b"RIFFfakewavpayload", "audio/wav")},
+        data={"call_id": "audio-refusal-1", "turn_index": "0", "speaker": "CUSTOMER"},
+    )
+    assert res_refusal.status_code == 200
+    assert res_refusal.json()["verdict"]["action"] == "HUMAN_ESCALATE"

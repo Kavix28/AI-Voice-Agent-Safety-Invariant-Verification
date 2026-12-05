@@ -101,6 +101,25 @@
         </div>
 
         <div class="space-y-2">
+          <div id="audio-dropzone" class="rounded-lg bg-slate-950/90 border border-dashed border-slate-700 hover:border-sky-500/70 p-3 space-y-2 transition">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="font-semibold uppercase tracking-wider text-sky-300">Audio Upload &amp; Auto-Transcribe</span>
+              <span id="asr-badge" class="hidden px-2 py-0.5 rounded bg-indigo-950/80 text-indigo-300 border border-indigo-700/70 mono"></span>
+            </div>
+            <input id="audio-file-input" type="file" accept=".wav,.mp3,.m4a,.ogg,.webm,.flac,audio/*" class="w-full text-xs text-slate-300 file:mr-2.5 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-slate-800 file:text-sky-300 hover:file:bg-slate-700 cursor-pointer" />
+            <div class="flex items-center gap-2">
+              <select id="audio-lang-select" class="flex-1 rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white">
+                <option value="">Auto-Detect (EN/HI)</option>
+                <option value="en">English (en)</option>
+                <option value="hi">Hindi / Hinglish (hi)</option>
+              </select>
+              <button id="audio-audit-btn" onclick="submitAudio()" class="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-xs transition shrink-0">
+                Transcribe &amp; Audit Audio
+              </button>
+            </div>
+            <div id="audio-error" class="hidden text-[11px] text-rose-400"></div>
+          </div>
+
           <select id="speaker-select" class="w-full rounded bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white">
             <option value="AGENT">AGENT</option>
             <option value="CUSTOMER">CUSTOMER</option>
@@ -187,6 +206,9 @@
       document.getElementById('decision-badge').textContent = 'AWAITING AUDIT';
       document.getElementById('decision-why').textContent = 'New session started. Submit a turn to inspect decision logic and policy rationale.';
       document.getElementById('decision-rules').innerHTML = '';
+      document.getElementById('asr-badge').classList.add('hidden');
+      document.getElementById('asr-badge').textContent = '';
+      document.getElementById('audio-error').classList.add('hidden');
       updateSessionBanner();
     }
 
@@ -295,6 +317,62 @@
       }
       const rat = (v.rationale || '').replace(/^Tier \d+ (?:semantic|deterministic|LangGraph cross-exam:?)\s*/i, '').trim() || 'Clean clearance';
       return `<span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-900 text-slate-300 border border-slate-800">${escHtml(rat)}</span>`;
+    }
+
+    async function submitAudio() {
+      const fileInput = document.getElementById('audio-file-input');
+      const errEl = document.getElementById('audio-error');
+      const badgeEl = document.getElementById('asr-badge');
+      const btn = document.getElementById('audio-audit-btn');
+      errEl.classList.add('hidden');
+      errEl.textContent = '';
+
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) {
+        errEl.textContent = 'Please select or drop an audio file (.wav, .mp3, .m4a, .ogg, .webm, .flac).';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      const speaker = document.getElementById('speaker-select').value;
+      const lang = document.getElementById('audio-lang-select').value;
+      const idx = sessionTurnIndex;
+
+      btn.disabled = true;
+      btn.textContent = 'Transcribing & Auditing...';
+      try {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('call_id', sessionCallId);
+        form.append('turn_index', String(idx));
+        form.append('speaker', speaker);
+        if (lang) form.append('language', lang);
+
+        const res = await fetch('/v1/audit/audio', { method: 'POST', body: form });
+        const payload = await res.json();
+        if (!res.ok) {
+          throw new Error(payload.detail || `Audio audit failed (${res.status})`);
+        }
+
+        sessionTurnIndex += 1;
+        updateSessionBanner();
+
+        document.getElementById('transcript-input').value = payload.raw_transcript_redacted;
+        const pct = Math.round((payload.language_probability || 0) * 100);
+        badgeEl.textContent = `Detected Language: ${String(payload.detected_language || 'en').toUpperCase()} (${pct}%) • ASR: ${Math.round(payload.asr_latency_ms || 0)} ms`;
+        badgeEl.classList.remove('hidden');
+
+        renderDecisionLogic(payload.verdict, speaker);
+        appendThreadItem(idx, speaker, payload.verdict);
+        document.getElementById('sandbox-result').textContent = JSON.stringify(payload, null, 2);
+        refreshMetrics();
+      } catch (err) {
+        errEl.textContent = err.message || 'Audio transcription failed.';
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Transcribe & Audit Audio';
+      }
     }
 
     async function submitTurn() {
@@ -507,6 +585,23 @@
         }).join('');
       } catch (e) {}
     }
+
+    const dropzone = document.getElementById('audio-dropzone');
+    const audioInput = document.getElementById('audio-file-input');
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('border-sky-400', 'bg-slate-900/80');
+    });
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('border-sky-400', 'bg-slate-900/80');
+    });
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('border-sky-400', 'bg-slate-900/80');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        audioInput.files = e.dataTransfer.files;
+      }
+    });
 
     updateSessionBanner();
     refreshMetrics();

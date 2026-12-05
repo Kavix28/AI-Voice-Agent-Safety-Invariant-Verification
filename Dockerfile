@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src/ ./src/
 RUN python -m src.engine.tier2_semantic --prebuild
+RUN python -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8', download_root='/app/models/whisper')"
 
 FROM python:3.12-slim AS runtime
 
@@ -25,6 +26,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8000 \
     YUBI_OFFLINE=1 \
     YUBI_TIER2_MODEL_PATH=/app/models/tier2_semantic.joblib \
+    WHISPER_MODEL_SIZE=base \
+    WHISPER_DOWNLOAD_ROOT=/app/models/whisper \
     OMP_NUM_THREADS=1 \
     OPENBLAS_NUM_THREADS=1 \
     MKL_NUM_THREADS=1

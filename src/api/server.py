@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import Body, FastAPI
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from src.core.models import AuditVerdict, CallTurn
+from src.asr import AudioTranscriber, AudioTranscriptionError
+from src.core.models import AudioAuditResponse, AuditVerdict, CallTurn, SpeakerRole
 from src.engine.pipeline import SafetyVerificationEngine
 from src.simulator.load_generator import _peak_rss_mb
 
@@ -25,6 +29,7 @@ app = FastAPI(
 )
 
 engine = SafetyVerificationEngine()
+transcriber = AudioTranscriber()
 
 class BatchAuditRequest(BaseModel):
     turns: list[CallTurn]
@@ -58,6 +63,48 @@ async def audit_batch(payload: list[CallTurn] | BatchAuditRequest = Body(...)) -
         "count": len(verdicts),
         "verdicts": [v.model_dump(mode="json") for v in verdicts],
     }
+
+
+@app.post("/v1/audit/audio", response_model=AudioAuditResponse)
+async def audit_audio(
+    file: UploadFile = File(...),
+    call_id: str | None = Form(default=None),
+    turn_index: int = Form(default=0),
+    speaker: SpeakerRole = Form(default=SpeakerRole.AGENT),
+    language: str | None = Form(default=None),
+) -> AudioAuditResponse:
+    """Transcribe an uploaded audio file and audit the speech turn through the 3-tier pipeline."""
+    if turn_index < 0:
+        raise HTTPException(status_code=422, detail="turn_index must be >= 0.")
+
+    audio_bytes = await file.read()
+    try:
+        transcript, detected_lang, lang_prob, asr_ms = await asyncio.to_thread(
+            transcriber.transcribe,
+            audio_bytes,
+            file.filename or "audio.wav",
+            language,
+        )
+    except AudioTranscriptionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    resolved_call_id = (call_id or "").strip() or f"call-audio-{uuid.uuid4().hex[:8]}"
+    turn = CallTurn(
+        call_id=resolved_call_id,
+        turn_index=turn_index,
+        speaker=speaker,
+        transcript_text=transcript,
+        timestamp_ms=int(time.time() * 1000),
+        metadata={"source": "audio_upload", "detected_language": detected_lang},
+    )
+    verdict = await engine.audit_turn_async(turn)
+    return AudioAuditResponse(
+        detected_language=detected_lang,
+        language_probability=lang_prob,
+        raw_transcript_redacted=verdict.redacted_transcript,
+        asr_latency_ms=asr_ms,
+        verdict=verdict,
+    )
 
 @app.get("/v1/metrics")
 async def metrics() -> dict[str, Any]:
