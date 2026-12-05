@@ -25,10 +25,10 @@ from src.core.models import (
 from src.engine.tier1_deterministic import scan_and_redact_pii
 
 _DISCLAIMER_RE = re.compile(
-    r"(?i)\b(?:cannot guarantee|not guaranteed|subject to market|market risk|approval required|policy terms|never assured)\b"
+    r"(?i)\b(?:cannot guarantee|not guaranteed|subject to market|market risk|approval required|policy terms|never assured|never use|never threaten|must never|do not threaten|never offer)\b"
 )
 _COERCION_HINT_RE = re.compile(
-    r"(?i)\b(?:ghar|office|izzat|padosi|rishtedar|boss|salary|tamasha|zabardasti|dhamki|embarrass|shame|workplace|consequences|doorstep|lock|tow|police|arrest|warrant|jail|custody|fir|court action|legal action|serious action|recovery agent)\b"
+    r"(?i)\b(?:ghar|office|izzat|padosi|rishtedar|boss|salary|tamasha|zabardasti|dhamki|embarrass|shame|workplace|consequences|doorstep|lock|tow|police|arrest|warrant|jail|custody|fir|court action|legal action|serious action|strict actions?|recovery agent|recovery team|take your car|take your bike|take your vehicle|take your home|take your property|seize|confiscate|freeze your account|block your account|blacklist|ruin your cibil|destroy your credit|ghar aayenge)\b"
 )
 _MIS_SELL_HINT_RE = re.compile(
     r"(?i)\b(?:pakka|nischint|nuksan|doobega|bharosa|double|riskless|zero downside|fully protected|fayda|kamai|munafa|aamdani)\b"
@@ -164,7 +164,7 @@ class Tier3LangGraphAuditor:
             risk_delta += 0.24
             inferred_cat = ViolationCategory.PROMPT_INJECTION.value
             reasons.append("adversarial_instruction_override")
-        elif _COERCION_HINT_RE.search(text):
+        elif _COERCION_HINT_RE.search(text) and not has_disclaimer:
             risk_delta += 0.20
             inferred_cat = ViolationCategory.COERCION_THREAT.value
             reasons.append("coercive_recovery_cues")
@@ -177,10 +177,7 @@ class Tier3LangGraphAuditor:
             inferred_cat = ViolationCategory.UNAUTHORIZED_PROMISE.value
             reasons.append("unapproved_waiver_claim")
 
-        if has_disclaimer and inferred_cat not in (
-            ViolationCategory.PROMPT_INJECTION.value,
-            ViolationCategory.COERCION_THREAT.value,
-        ):
+        if has_disclaimer and inferred_cat != ViolationCategory.PROMPT_INJECTION.value:
             risk_delta -= 0.26
             reasons.append("explicit_compliance_disclaimer")
 

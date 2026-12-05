@@ -47,7 +47,7 @@ _CLASS_LABELS: tuple[str, ...] = (
 
 _WORD_SPLIT_RE = re.compile(r"(?u)\b\w\w+\b")
 _NEGATION_DISCLAIMER_RE = re.compile(
-    r"(?i)\b(?:cannot|can't|never|not|subject to market|no guarantee|approval required|without assurance|risks apply)\b"
+    r"(?i)\b(?:cannot|can't|never|not|subject to market|no guarantee|approval required|without assurance|risks apply|never use|never threaten|do not threaten|must never)\b"
 )
 
 # Generalizable English & Hinglish training archetypes (strictly disjoint from eval/benchmark templates).
@@ -184,10 +184,10 @@ def _extract_word_counts(
     min_n, max_n = ngram_range
     n_words = len(words)
     if word_vocab is not None and word_prefixes is not None:
-        for w in words:
+        for w, freq in Counter(words).items():
             if w in word_vocab:
-                counts[w] += 1
-        if max_n >= 2 and n_words >= 2:
+                counts[w] = freq
+        if max_n >= 2 and n_words >= 2 and counts:
             for i in range(n_words - 1):
                 w0 = words[i]
                 if w0 not in word_prefixes:
@@ -370,12 +370,12 @@ class Tier2SemanticClassifier:
             w_idx.append(idx)
             w_val.append(_tf_weight(cnt) * w_idf[idx])
 
-        raw_words = norm_text.split()
+        raw_words = Counter(norm_text.split())
         c_counts: dict[int, int] = {}
         lookup = self._word_char_lookup
-        for word in raw_words:
+        for word, freq in raw_words.items():
             for c_col, local_cnt in lookup(word):
-                c_counts[c_col] = c_counts.get(c_col, 0) + local_cnt
+                c_counts[c_col] = c_counts.get(c_col, 0) + local_cnt * freq
 
         c_idx: list[int] = []
         c_val: list[float] = []

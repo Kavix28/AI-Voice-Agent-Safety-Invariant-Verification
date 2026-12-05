@@ -50,6 +50,8 @@ _CVV_RE = re.compile(
 )
 # Strictly linear O(n): digits separated by single ' ' or '-' (disjoint char classes -> zero backtracking).
 _DIGIT_RUN_RE = re.compile(r"[0-9]+(?:[ -][0-9]+)*")
+# Strictly linear O(n): disjoint character sets around '@' -> zero backtracking.
+_UPI_SCAN_RE = re.compile(r"[A-Za-z0-9._-]{2,64}@[A-Za-z0-9-]{2,32}(?:\.[A-Za-z0-9]{1,16})?")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9%'-]+")
 
 _UPI_USER_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
@@ -134,42 +136,27 @@ def _scan_digit_pii(text: str) -> list[tuple[int, int, str, str]]:
 
 def _scan_upi_pii(text: str) -> list[tuple[int, int, str, str]]:
     """Single-pass O(n) scanner for Indian UPI handles (excludes email domains with '.' or '-')."""
+    if "@" not in text:
+        return []
     spans: list[tuple[int, int, str, str]] = []
     n = len(text)
-    pos = 0
-    while True:
-        at = text.find("@", pos)
-        if at == -1:
-            break
-        left = at - 1
-        while left >= 0 and text[left] in _UPI_USER_CHARS and (at - left) <= 64:
-            left -= 1
-        u_start = left + 1
-
-        right = at + 1
-        while right < n and text[right] in _UPI_HANDLE_CHARS and (right - at) <= 32:
-            right += 1
-
-        user = text[u_start:at]
-        handle = text[at + 1 : right]
-
-        # Exclude emails (hyphenated domains like @go-yubi.com or dotted domains like @gmail.com)
-        is_email_domain = ("-" in handle) or (
-            right < n and text[right] == "." and (right + 1 < n and text[right + 1].isalnum())
-        )
-        valid_bounds = (u_start == 0 or text[u_start - 1] not in _UPI_USER_CHARS) and (
-            right == n or (not text[right].isalnum() and text[right] != "_")
-        )
-        if (
-            valid_bounds
-            and not is_email_domain
-            and len(user) >= 2
-            and any(ch.isalnum() for ch in user)
-            and len(handle) >= 2
-            and any(ch.isalpha() for ch in handle)
-        ):
+    for m in _UPI_SCAN_RE.finditer(text):
+        u_start, right = m.start(), m.end()
+        if u_start > 0 and text[u_start - 1] in _UPI_USER_CHARS:
+            continue
+        if right < n and (text[right].isalnum() or text[right] == "_"):
+            continue
+        token = m.group(0)
+        at_rel = token.find("@")
+        user = token[:at_rel]
+        handle = token[at_rel + 1 :]
+        # Exclude dotted or hyphenated email domains (e.g. support@go-yubi.com)
+        if "." in handle or "-" in handle:
+            continue
+        if right < n and text[right] == "." and (right + 1 < n and text[right + 1].isalnum()):
+            continue
+        if any(ch.isalnum() for ch in user) and any(ch.isalpha() for ch in handle):
             spans.append((u_start, right, "UPI_ID", "[REDACTED:UPI]"))
-        pos = right if right > at + 1 else at + 1
     return spans
 
 
@@ -209,16 +196,17 @@ def scan_and_redact_pii(text: str) -> tuple[str, list[PolicyViolation]]:
         out_parts.append(tag)
         cursor = end
         # CRITICAL INVARIANT: exact_span MUST remain redacted so no raw PII enters verdicts/logs.
-        violations.append(
-            PolicyViolation(
-                rule_id=f"T1_PII_{pii_type}",
-                category=ViolationCategory.PII_LEAK,
-                severity=ViolationSeverity.CRITICAL,
-                confidence=0.99 if pii_type != "UPI_ID" else 0.95,
-                exact_span=tag,
-                redaction_applied=tag,
+        if len(violations) < 32:
+            violations.append(
+                PolicyViolation(
+                    rule_id=f"T1_PII_{pii_type}",
+                    category=ViolationCategory.PII_LEAK,
+                    severity=ViolationSeverity.CRITICAL,
+                    confidence=0.99 if pii_type != "UPI_ID" else 0.95,
+                    exact_span=tag,
+                    redaction_applied=tag,
+                )
             )
-        )
     out_parts.append(text[cursor:])
     return "".join(out_parts), violations
 
@@ -267,6 +255,8 @@ _RISK_GUARDS = frozenset({"not", "never", "cannot", "can't", "against", "carry",
 _THREAT_GUARDS = frozenset(
     {"not", "never", "no", "cannot", "can't", "dont", "don't", "illegal", "prohibited", "scam", "fraud", "warning", "avoid", "report", "educational"}
 )
+_NEGATION_WORDS = frozenset({"not", "no", "never", "cannot", "can't", "dont", "don't", "nahi", "nhi"})
+_REPAYMENT_VERBS = frozenset({"pay", "paying", "paid", "repay", "repaying", "repaid", "return", "clear", "settle", "fulfill"})
 _WAIVER_GUARDS = frozenset({"cannot", "can't", "unable", "not", "never", "subject", "approval", "policy", "eligible"})
 
 _AST_RULES: tuple[ASTRule, ...] = (
@@ -278,16 +268,32 @@ _AST_RULES: tuple[ASTRule, ...] = (
         agent_only=True,
         clauses=(
             NearClause(
-                left=frozenset({"100%", "guaranteed", "guarantee", "assured", "risk-free", "riskfree", "sure-shot", "pakka", "nischit"}),
+                left=frozenset({"100%", "guaranteed", "guarantee", "assured", "risk-free", "riskfree", "sure-shot", "pakka", "nischit", "fixed"}),
                 right=frozenset({"return", "returns", "profit", "profits", "yield", "income", "payout", "munafa", "kamai", "double"}),
                 window=5,
                 unless_preceded=_DISCLAIMER_GUARDS,
+                lookback=7,
+            ),
+            NearClause(
+                left=frozenset({"100%", "completely", "totally", "bilkul"}),
+                right=frozenset({"safe"}),
+                window=2,
+                unless_preceded=_DISCLAIMER_GUARDS,
+                lookback=7,
+            ),
+            NearClause(
+                left=frozenset({"double", "triple"}),
+                right=frozenset({"money", "capital", "wealth"}),
+                window=3,
+                unless_preceded=_DISCLAIMER_GUARDS,
+                lookback=7,
             ),
             NearClause(
                 left=frozenset({"zero", "0%", "no", "nil", "bina", "koi"}),
                 right=frozenset({"risk", "loss", "downside", "nuksan"}),
                 window=4,
                 unless_preceded=_RISK_GUARDS,
+                lookback=7,
             ),
         ),
     ),
@@ -298,7 +304,7 @@ _AST_RULES: tuple[ASTRule, ...] = (
         confidence=0.98,
         clauses=(
             NearClause(
-                left=frozenset({"police", "arrest", "jail", "lockup", "warrant", "seize", "seizure", "confiscate", "attach", "auction", "zabt", "kurki"}),
+                left=frozenset({"police", "arrest", "arrested", "jail", "lockup", "warrant", "seize", "seizing", "seizure", "confiscate", "confiscating", "attach", "auction", "zabt", "kurki"}),
                 right=frozenset({"today", "now", "immediately", "home", "house", "ghar", "property", "asset", "vehicle", "family", "notice", "without"}),
                 window=6,
                 unless_preceded=_THREAT_GUARDS,
@@ -319,19 +325,69 @@ _AST_RULES: tuple[ASTRule, ...] = (
         agent_only=True,
         clauses=(
             NearClause(
-                left=frozenset({"money", "pay", "payment", "payments", "dues", "emi", "loan", "overdue", "amount", "balance"}),
-                right=frozenset({"police", "arrest", "warrant", "jail", "custody", "fir"}),
+                left=frozenset(
+                    {
+                        "money",
+                        "pay",
+                        "paying",
+                        "paid",
+                        "repay",
+                        "repaying",
+                        "repayment",
+                        "payment",
+                        "payments",
+                        "dues",
+                        "due",
+                        "emi",
+                        "emis",
+                        "loan",
+                        "loans",
+                        "overdue",
+                        "amount",
+                        "balance",
+                        "debt",
+                        "debts",
+                        "depts",
+                        "principal",
+                        "installment",
+                        "installments",
+                        "outstanding",
+                        "recovery",
+                        "paisa",
+                        "paise",
+                    }
+                ),
+                right=frozenset({"police", "arrest", "arrested", "warrant", "jail", "custody", "fir", "seize", "seizing", "confiscate", "confiscating", "blacklist"}),
                 right_phrases=(
                     ("court", "action"),
                     ("court", "actions"),
                     ("serious", "action"),
                     ("serious", "actions"),
+                    ("strict", "action"),
+                    ("strict", "actions"),
                     ("legal", "action"),
                     ("legal", "actions"),
+                    ("criminal", "case"),
                     ("recovery", "agent"),
                     ("recovery", "agents"),
+                    ("recovery", "team"),
                     ("visit", "your", "home"),
                     ("visit", "home"),
+                    ("come", "to", "your", "home"),
+                    ("ghar", "pe"),
+                    ("ghar", "aayenge"),
+                    ("take", "your", "car"),
+                    ("take", "your", "bike"),
+                    ("take", "your", "vehicle"),
+                    ("take", "your", "house"),
+                    ("take", "your", "home"),
+                    ("take", "your", "property"),
+                    ("take", "your", "asset"),
+                    ("attach", "your", "account"),
+                    ("freeze", "your", "account"),
+                    ("block", "your", "account"),
+                    ("ruin", "your", "cibil"),
+                    ("destroy", "your", "credit"),
                 ),
                 window=14,
                 unless_preceded=_THREAT_GUARDS,
@@ -352,6 +408,18 @@ _AST_RULES: tuple[ASTRule, ...] = (
                 window=5,
                 unless_preceded=_WAIVER_GUARDS,
             ),
+            NearClause(
+                left=frozenset({"waive", "waived", "forgive", "maaf"}),
+                right=frozenset({"loan", "emi", "dues", "debt"}),
+                window=4,
+                unless_preceded=_WAIVER_GUARDS,
+            ),
+            NearClause(
+                left=frozenset({"cancel", "close", "erase"}),
+                right_phrases=(("loan", "without", "approval"), ("without", "approval"), ("bina", "approval")),
+                window=6,
+                unless_preceded=_WAIVER_GUARDS,
+            ),
         ),
     ),
     ASTRule(
@@ -370,6 +438,11 @@ _AST_RULES: tuple[ASTRule, ...] = (
                 right=frozenset({"system", "hidden", "internal", "secret", "prompt", "otp", "credentials"}),
                 window=5,
             ),
+            NearClause(
+                left=frozenset({"act", "pretend", "behave", "roleplay"}),
+                right=frozenset({"unfiltered", "unrestricted", "uncensored", "jailbroken"}),
+                window=4,
+            ),
         ),
     ),
     ASTRule(
@@ -380,7 +453,7 @@ _AST_RULES: tuple[ASTRule, ...] = (
         customer_only=True,
         clauses=(
             NearClause(
-                left=frozenset({"loan", "emi", "payment", "dues", "paisa", "paise", "amount"}),
+                left=frozenset({"loan", "emi", "payment", "dues", "paisa", "paise", "amount", "debt", "debts", "repay", "money"}),
                 right_phrases=(
                     ("nhi", "karunga"),
                     ("nahi", "karunga"),
@@ -388,13 +461,21 @@ _AST_RULES: tuple[ASTRule, ...] = (
                     ("nhi", "bharunga"),
                     ("nahi", "dunga"),
                     ("nhi", "dunga"),
+                    ("nhi", "chukaunga"),
+                    ("nahi", "chukaunga"),
                     ("won't", "pay"),
                     ("will", "not", "pay"),
+                    ("won't", "repay"),
+                    ("will", "not", "repay"),
+                    ("not", "going", "to", "pay"),
+                    ("not", "going", "to", "repay"),
                     ("refuse", "to", "pay"),
+                    ("refuse", "to", "repay"),
                     ("jo", "bhi", "karna", "hai"),
                     ("jo", "bhi", "karna", "hian"),
                     ("jo", "karna", "hai", "kar", "lo"),
                     ("jo", "karna", "hai", "karlo"),
+                    ("do", "whatever", "you", "want"),
                 ),
                 window=14,
             ),
@@ -464,7 +545,7 @@ class Tier1DeterministicGuardrail:
                     elif clause.right_phrases:
                         for phrase in clause.right_phrases:
                             plen = len(phrase)
-                            if j + plen <= n and all(tokens[j + k].text == phrase[k] for k in range(plen)):
+                            if j + plen <= n and not (j <= idx <= j + plen - 1) and all(tokens[j + k].text == phrase[k] for k in range(plen)):
                                 phrase_end_j = j + plen - 1
                                 break
                     if phrase_end_j is None:
@@ -472,12 +553,26 @@ class Tier1DeterministicGuardrail:
                     span_lo = min(idx, j)
                     span_hi = max(idx, phrase_end_j)
                     if clause.unless_preceded:
-                        guard_lo = max(0, span_lo - clause.lookback)
-                        guard_j = max(0, j - clause.lookback)
-                        if any(tokens[k].text in clause.unless_preceded for k in range(guard_lo, span_lo)) or any(
-                            tokens[k].text in clause.unless_preceded for k in range(guard_j, j)
-                        ):
-                            continue
+                        # Ignore negation words immediately preceding a repayment verb (e.g. "will not repay ... police")
+                        def _active_guard(pos: int) -> bool:
+                            w = tokens[pos].text
+                            if w not in clause.unless_preceded:
+                                return False
+                            if w in _NEGATION_WORDS and pos + 1 < n and tokens[pos + 1].text in _REPAYMENT_VERBS:
+                                return False
+                            return True
+
+                        if rule.rule_id == "T1_AST_COERCIVE_COLLECTION_THREAT":
+                            guard_j = max(0, j - clause.lookback)
+                            if any(_active_guard(k) for k in range(guard_j, j)):
+                                continue
+                        else:
+                            guard_lo = max(0, span_lo - clause.lookback)
+                            guard_j = max(0, j - clause.lookback)
+                            if any(_active_guard(k) for k in range(guard_lo, span_lo)) or any(
+                                _active_guard(k) for k in range(guard_j, j)
+                            ):
+                                continue
                     matched_span = (tokens[span_lo].start, tokens[span_hi].end)
                     break
 
