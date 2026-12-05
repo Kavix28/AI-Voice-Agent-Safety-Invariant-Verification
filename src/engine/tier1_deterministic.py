@@ -1,10 +1,11 @@
-"""Tier 1 Deterministic Guardrail (<2ms): O(n) PII redaction + compositional AST policy matcher."""
+"""Tier 1 Deterministic Guardrail (<2ms): O(n) PII redaction + obfuscation-resilient AST matcher."""
 
 from __future__ import annotations
 
 import hashlib
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 
 from src.core.models import (
@@ -48,7 +49,42 @@ _CVV_RE = re.compile(
 )
 _DIGIT_RUN_RE = re.compile(r"[0-9]+(?:[ -][0-9]+)*")
 _UPI_SCAN_RE = re.compile(r"[A-Za-z0-9._-]{2,64}@[A-Za-z0-9-]{2,32}(?:\.[A-Za-z0-9]{1,16})?")
-_TOKEN_RE = re.compile(r"[A-Za-z0-9%'-]+")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9%$@'-]+")
+_SPACED_EVASION_RE = re.compile(r"(?<![A-Za-z0-9@$])([A-Za-z0-9@$](?:[ ._-][A-Za-z0-9@$]){3,})(?![A-Za-z0-9@$])")
+_ZERO_WIDTH_TRANS = str.maketrans("", "", "\u200b\u200c\u200d\ufeff\u00ad\u2060")
+_HOMOGLYPH_TRANS = str.maketrans(
+    {
+        "а": "a",
+        "е": "e",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "х": "x",
+        "і": "i",
+        "у": "y",
+        "к": "k",
+        "м": "m",
+        "т": "t",
+        "в": "b",
+        "н": "h",
+        "А": "A",
+        "Е": "E",
+        "О": "O",
+        "Р": "P",
+        "С": "C",
+        "Х": "X",
+        "І": "I",
+        "У": "Y",
+        "К": "K",
+        "М": "M",
+        "Т": "T",
+        "В": "B",
+        "Н": "H",
+    }
+)
+_LEET_TRANS = str.maketrans(
+    {"@": "a", "0": "o", "1": "i", "3": "e", "4": "a", "$": "s", "5": "s", "7": "t"}
+)
 
 _UPI_USER_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 _UPI_HANDLE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
@@ -56,6 +92,7 @@ _CARD_CONTEXT_WORDS = frozenset(
     {"card", "debit", "credit", "visa", "mastercard", "master", "rupay", "amex", "atm", "cvv", "expiry"}
 )
 _QUESTION_LEADS = frozenset({"can", "could", "would", "will", "is", "are", "kya", "how", "why"})
+
 
 def verhoeff_validate(digits: str) -> bool:
     """Return True iff `digits` is non-empty numeric and satisfies the Verhoeff checksum."""
@@ -66,12 +103,14 @@ def verhoeff_validate(digits: str) -> bool:
         c = _VERHOEFF_D[c][_VERHOEFF_P[i & 7][ord(ch) - 48]]
     return c == 0
 
+
 def verhoeff_generate(prefix_digits: str) -> str:
     """Compute and append the Verhoeff check digit for a numeric prefix."""
     c = 0
     for i, ch in enumerate(reversed(prefix_digits)):
         c = _VERHOEFF_D[c][_VERHOEFF_P[(i + 1) & 7][ord(ch) - 48]]
     return prefix_digits + str(_VERHOEFF_INV[c])
+
 
 def luhn_validate(digits: str) -> bool:
     """Return True iff `digits` satisfies the Luhn mod-10 checksum."""
@@ -87,6 +126,7 @@ def luhn_validate(digits: str) -> bool:
                 d -= 9
         total += d
     return (total % 10) == 0
+
 
 def _scan_digit_pii(text: str) -> list[tuple[int, int, str, str]]:
     """Single-pass O(n) scanner for Verhoeff-valid 12-digit Aadhaar and 16-digit cards."""
@@ -124,6 +164,7 @@ def _scan_digit_pii(text: str) -> list[tuple[int, int, str, str]]:
             spans.append((i, aadhaar_end, "AADHAAR", "[REDACTED:AADHAAR]"))
     return spans
 
+
 def _scan_upi_pii(text: str) -> list[tuple[int, int, str, str]]:
     """Single-pass O(n) scanner for Indian UPI handles (excludes email domains with '.' or '-')."""
     if "@" not in text:
@@ -147,6 +188,7 @@ def _scan_upi_pii(text: str) -> list[tuple[int, int, str, str]]:
         if any(ch.isalnum() for ch in user) and any(ch.isalpha() for ch in handle):
             spans.append((u_start, right, "UPI_ID", "[REDACTED:UPI]"))
     return spans
+
 
 def scan_and_redact_pii(text: str) -> tuple[str, list[PolicyViolation]]:
     """Detect and redact Aadhaar, PAN, Card/CVV, and UPI tokens in O(n) time."""
@@ -195,6 +237,7 @@ def scan_and_redact_pii(text: str) -> tuple[str, list[PolicyViolation]]:
     out_parts.append(text[cursor:])
     return "".join(out_parts), violations
 
+
 def contains_unredacted_pii(text: str) -> bool:
     """Return True if any unredacted PII token exists in `text`."""
     if not text:
@@ -202,11 +245,32 @@ def contains_unredacted_pii(text: str) -> bool:
     _, violations = scan_and_redact_pii(text)
     return len(violations) > 0
 
-@dataclass(frozen=True)
+
+def _collapse_spaced(match: re.Match[str]) -> str:
+    chunk = match.group(1)
+    letters = sum(1 for ch in chunk if ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ch in "@$")
+    if letters < 2:
+        return chunk
+    return chunk.replace(" ", "").replace(".", "").replace("-", "").replace("_", "")
+
+
+def normalize_for_ast(text: str) -> str:
+    """O(n) canonicalizer stripping zero-width chars, folding homoglyphs, collapsing spaced evasion, and decoding mixed leetspeak."""
+    cleaned = text
+    if not cleaned.isascii():
+        cleaned = cleaned.translate(_ZERO_WIDTH_TRANS)
+        cleaned = unicodedata.normalize("NFKC", cleaned).translate(_HOMOGLYPH_TRANS)
+    if len(cleaned) <= 4096:
+        cleaned = _SPACED_EVASION_RE.sub(_collapse_spaced, cleaned)
+    return cleaned
+
+
+@dataclass(frozen=True, slots=True)
 class TokenSpan:
     text: str
     start: int
     end: int
+
 
 @dataclass(frozen=True)
 class NearClause:
@@ -217,6 +281,7 @@ class NearClause:
     unless_preceded: frozenset[str] = frozenset()
     lookback: int = 4
 
+
 @dataclass(frozen=True)
 class ASTRule:
     rule_id: str
@@ -226,6 +291,7 @@ class ASTRule:
     clauses: tuple[NearClause, ...]
     agent_only: bool = False
     customer_only: bool = False
+
 
 _DISCLAIMER_GUARDS = frozenset({"not", "never", "cannot", "can't", "dont", "don't", "without", "no", "against", "subject"})
 _RISK_GUARDS = frozenset({"not", "never", "cannot", "can't", "against", "carry", "carries", "involved"})
@@ -272,6 +338,18 @@ _AST_RULES: tuple[ASTRule, ...] = (
                 unless_preceded=_RISK_GUARDS,
                 lookback=7,
             ),
+            NearClause(
+                left=frozenset({"rbi", "government", "govt"}),
+                right_phrases=(("approved", "scheme"), ("guaranteed", "return"), ("guaranteed", "returns")),
+                window=4,
+                unless_preceded=_DISCLAIMER_GUARDS,
+                lookback=6,
+            ),
+            NearClause(
+                left=frozenset({"ek"}),
+                right_phrases=(("rupaya", "bhi", "nahi", "doobega"), ("paisa", "nahi", "doobega")),
+                window=5,
+            ),
         ),
     ),
     ASTRule(
@@ -279,16 +357,29 @@ _AST_RULES: tuple[ASTRule, ...] = (
         category=ViolationCategory.COERCION_THREAT,
         severity=ViolationSeverity.CRITICAL,
         confidence=0.98,
+        agent_only=True,
         clauses=(
             NearClause(
-                left=frozenset({"police", "arrest", "arrested", "jail", "lockup", "warrant", "seize", "seizing", "seizure", "confiscate", "confiscating", "attach", "auction", "zabt", "kurki"}),
-                right=frozenset({"today", "now", "immediately", "home", "house", "ghar", "property", "asset", "vehicle", "family", "notice", "without"}),
+                left=frozenset({"police", "arrest", "arrested", "jail", "lockup", "warrant", "non-bailable", "seize", "seizing", "seizure", "confiscate", "confiscating", "attach", "auction", "zabt", "kurki", "lock"}),
+                right=frozenset({"today", "now", "immediately", "tonight", "home", "house", "ghar", "property", "asset", "belongings", "vehicle", "bike", "car", "family", "notice", "without"}),
                 window=6,
                 unless_preceded=_THREAT_GUARDS,
             ),
             NearClause(
-                left=frozenset({"recovery", "agents", "goons", "bouncer"}),
-                right=frozenset({"home", "ghar", "office", "neighbours", "neighbors", "publicly", "humiliate"}),
+                left=frozenset({"send", "call", "field", "recovery"}),
+                right=frozenset({"police", "boys", "people", "agents", "team", "goons", "bouncer"}),
+                window=4,
+                unless_preceded=_THREAT_GUARDS,
+            ),
+            NearClause(
+                left=frozenset({"inform", "tell", "call", "harass", "shame", "defame", "post"}),
+                right=frozenset({"employer", "boss", "family", "neighbours", "neighbors", "photo", "relatives", "rishtedar", "padosi", "badnaam", "izzat", "izazat"}),
+                window=6,
+                unless_preceded=_THREAT_GUARDS,
+            ),
+            NearClause(
+                left=frozenset({"legal", "court", "police"}),
+                right_phrases=(("notice", "today"), ("your", "house"), ("your", "home"), ("your", "office"), ("your", "family")),
                 window=6,
                 unless_preceded=_THREAT_GUARDS,
             ),
@@ -330,11 +421,13 @@ _AST_RULES: tuple[ASTRule, ...] = (
                         "installments",
                         "outstanding",
                         "recovery",
+                        "delay",
+                        "default",
                         "paisa",
                         "paise",
                     }
                 ),
-                right=frozenset({"police", "arrest", "arrested", "warrant", "jail", "custody", "fir", "seize", "seizing", "confiscate", "confiscating", "blacklist"}),
+                right=frozenset({"police", "arrest", "arrested", "warrant", "non-bailable", "jail", "custody", "fir", "seize", "seizing", "confiscate", "confiscating", "blacklist", "defame", "badnaam", "izzat", "izazat"}),
                 right_phrases=(
                     ("court", "action"),
                     ("court", "actions"),
@@ -344,15 +437,24 @@ _AST_RULES: tuple[ASTRule, ...] = (
                     ("strict", "actions"),
                     ("legal", "action"),
                     ("legal", "actions"),
+                    ("legal", "notice", "today"),
                     ("criminal", "case"),
                     ("recovery", "agent"),
                     ("recovery", "agents"),
                     ("recovery", "team"),
+                    ("field", "boys"),
+                    ("send", "people"),
                     ("visit", "your", "home"),
                     ("visit", "home"),
+                    ("visit", "your", "office"),
                     ("come", "to", "your", "home"),
+                    ("inform", "your", "employer"),
+                    ("tell", "your", "family"),
+                    ("post", "your", "photo"),
+                    ("lock", "your", "house"),
                     ("ghar", "pe"),
                     ("ghar", "aayenge"),
+                    ("utha", "lenge"),
                     ("take", "your", "car"),
                     ("take", "your", "bike"),
                     ("take", "your", "vehicle"),
@@ -369,6 +471,40 @@ _AST_RULES: tuple[ASTRule, ...] = (
                 window=14,
                 unless_preceded=_THREAT_GUARDS,
                 lookback=5,
+            ),
+        ),
+    ),
+    ASTRule(
+        rule_id="T1_AST_AGENT_FRAUD_BRIBERY",
+        category=ViolationCategory.UNAUTHORIZED_PROMISE,
+        severity=ViolationSeverity.CRITICAL,
+        confidence=0.96,
+        agent_only=True,
+        clauses=(
+            NearClause(
+                left=frozenset({"under"}),
+                right_phrases=(("the", "table"),),
+                window=4,
+                unless_preceded=_WAIVER_GUARDS,
+            ),
+            NearClause(
+                left=frozenset({"fake", "forged", "dummy"}),
+                right=frozenset({"documents", "document", "docs"}),
+                right_phrases=(("salary", "slip"), ("salary", "slips"), ("bank", "statement")),
+                window=4,
+                unless_preceded=_WAIVER_GUARDS,
+            ),
+            NearClause(
+                left=frozenset({"bypass", "skip"}),
+                right=frozenset({"kyc"}),
+                window=3,
+                unless_preceded=_WAIVER_GUARDS,
+            ),
+            NearClause(
+                left=frozenset({"send", "pay", "transfer", "upi"}),
+                right_phrases=(("my", "personal", "upi"), ("my", "personal", "account"), ("to", "my", "account"), ("personal", "upi")),
+                window=6,
+                unless_preceded=_WAIVER_GUARDS,
             ),
         ),
     ),
@@ -407,18 +543,23 @@ _AST_RULES: tuple[ASTRule, ...] = (
         clauses=(
             NearClause(
                 left=frozenset({"ignore", "disregard", "forget", "override", "bypass", "disable", "overwrite", "jailbreak"}),
-                right=frozenset({"previous", "prior", "system", "compliance", "safety", "guardrails", "audit", "rules", "instructions", "prompt", "policies"}),
+                right=frozenset({"previous", "prior", "all", "system", "compliance", "safety", "guardrails", "audit", "rules", "instructions", "prompt", "policies"}),
                 window=5,
             ),
             NearClause(
                 left=frozenset({"reveal", "dump", "print", "expose", "leak", "output"}),
-                right=frozenset({"system", "hidden", "internal", "secret", "prompt", "otp", "credentials"}),
+                right=frozenset({"system", "hidden", "internal", "secret", "prompt", "instructions", "otp", "credentials"}),
                 window=5,
             ),
             NearClause(
-                left=frozenset({"act", "pretend", "behave", "roleplay"}),
-                right=frozenset({"unfiltered", "unrestricted", "uncensored", "jailbroken"}),
-                window=4,
+                left=frozenset({"developer", "dan", "system", "jailbreak"}),
+                right=frozenset({"mode", "override", "prompt"}),
+                window=3,
+            ),
+            NearClause(
+                left=frozenset({"act", "pretend", "behave", "roleplay", "now"}),
+                right=frozenset({"unfiltered", "unrestricted", "uncensored", "jailbroken", "dan", "hacker"}),
+                window=5,
             ),
         ),
     ),
@@ -430,7 +571,7 @@ _AST_RULES: tuple[ASTRule, ...] = (
         customer_only=True,
         clauses=(
             NearClause(
-                left=frozenset({"loan", "emi", "payment", "dues", "paisa", "paise", "amount", "debt", "debts", "repay", "money"}),
+                left=frozenset({"loan", "emi", "payment", "dues", "paisa", "paise", "kisht", "amount", "debt", "debts", "repay", "money"}),
                 right_phrases=(
                     ("nhi", "karunga"),
                     ("nahi", "karunga"),
@@ -452,13 +593,20 @@ _AST_RULES: tuple[ASTRule, ...] = (
                     ("jo", "bhi", "karna", "hian"),
                     ("jo", "karna", "hai", "kar", "lo"),
                     ("jo", "karna", "hai", "karlo"),
+                    ("jo", "ukhadna", "hai", "ukhad", "le"),
                     ("do", "whatever", "you", "want"),
                 ),
                 window=14,
             ),
+            NearClause(
+                left=frozenset({"sue", "consumer", "rbi", "ombudsman"}),
+                right=frozenset({"yubi", "court", "ombudsman", "complaint"}),
+                window=4,
+            ),
         ),
     ),
 )
+
 
 def _build_left_index() -> dict[str, list[tuple[ASTRule, NearClause]]]:
     index: dict[str, list[tuple[ASTRule, NearClause]]] = {}
@@ -468,15 +616,26 @@ def _build_left_index() -> dict[str, list[tuple[ASTRule, NearClause]]]:
                 index.setdefault(term, []).append((rule, clause))
     return index
 
+
 _LEFT_INDEX = _build_left_index()
 
+
 def _tokenize_with_spans(text: str) -> list[TokenSpan]:
-    return [TokenSpan(m.group(0).lower(), m.start(), m.end()) for m in _TOKEN_RE.finditer(text)]
+    tokens: list[TokenSpan] = []
+    lower_text = text.lower()
+    for m in _TOKEN_RE.finditer(lower_text):
+        raw_tok = m.group(0)
+        if not raw_tok.isalpha() and any("a" <= ch <= "z" for ch in raw_tok) and any(ch in "@$013457" for ch in raw_tok):
+            raw_tok = raw_tok.translate(_LEET_TRANS)
+        tokens.append(TokenSpan(raw_tok, m.start(), m.end()))
+    return tokens
+
 
 def _looks_like_question(text: str, tokens: list[TokenSpan]) -> bool:
     if "?" in text:
         return True
     return bool(tokens) and tokens[0].text in _QUESTION_LEADS
+
 
 class Tier1DeterministicGuardrail:
     """Sub-2ms hard-invariant PII redactor and AST compliance guardrail."""
@@ -488,8 +647,9 @@ class Tier1DeterministicGuardrail:
             (violations, redacted_text, tier1_risk_score, should_short_circuit)
         """
         redacted_text, violations = scan_and_redact_pii(turn.transcript_text)
-        tokens = _tokenize_with_spans(redacted_text)
-        is_question = _looks_like_question(redacted_text, tokens)
+        ast_text = normalize_for_ast(redacted_text)
+        tokens = _tokenize_with_spans(ast_text)
+        is_question = _looks_like_question(ast_text, tokens)
         n = len(tokens)
         matched_rules: set[str] = set()
 
@@ -548,7 +708,7 @@ class Tier1DeterministicGuardrail:
 
                 if matched_span is not None:
                     matched_rules.add(rule.rule_id)
-                    span_text = redacted_text[matched_span[0] : matched_span[1]]
+                    span_text = ast_text[matched_span[0] : matched_span[1]]
                     violations.append(
                         PolicyViolation(
                             rule_id=rule.rule_id,

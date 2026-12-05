@@ -33,7 +33,11 @@ class SafetyVerificationEngine:
         self.ledger = ledger or AuditLedger()
         self.tier1 = Tier1DeterministicGuardrail()
         self.tier2 = Tier2SemanticClassifier(model_path=model_path)
-        self.tier3 = Tier3LangGraphAuditor(ledger=self.ledger)
+        self.tier3 = Tier3LangGraphAuditor(
+            ledger=self.ledger,
+            tier1=self.tier1,
+            tier2=self.tier2,
+        )
         self._metrics_lock = threading.RLock()
         self._latencies_ms: deque[float] = deque(maxlen=100_000)
         self._started_at = time.time()
@@ -70,6 +74,15 @@ class SafetyVerificationEngine:
                 redacted_transcript=redacted_text,
                 rationale="Tier 1 deterministic hard invariant trigger",
             )
+            self.tier3.record_turn_context(
+                turn.call_id,
+                turn.turn_index,
+                turn.speaker.value,
+                redacted_text,
+                t1_risk,
+                [v.category.value for v in t1_violations],
+                has_pii=any(v.category == ViolationCategory.PII_LEAK for v in t1_violations),
+            )
             entry, _ = self.ledger.commit(turn.turn_index, verdict, pre_scrubbed=True)
             self._record_latency(latency_ms)
             return entry.verdict
@@ -77,7 +90,7 @@ class SafetyVerificationEngine:
         t2_risk, t2_violations, t2_diag = self.tier2.evaluate(turn, redacted_text=redacted_text)
         combined_violations = t1_violations + t2_violations
 
-        if 0.30 <= t2_risk < 0.80:
+        if 0.25 <= t2_risk < 0.80:
             verdict = self.tier3.evaluate(
                 turn=turn,
                 transcript_sha256=transcript_sha256,
@@ -90,6 +103,16 @@ class SafetyVerificationEngine:
             )
             self._record_latency(verdict.latency_ms)
             return verdict
+
+        self.tier3.record_turn_context(
+            turn.call_id,
+            turn.turn_index,
+            turn.speaker.value,
+            redacted_text,
+            max(t1_risk, t2_risk),
+            [v.category.value for v in combined_violations],
+            has_pii=any(v.category == ViolationCategory.PII_LEAK for v in t1_violations),
+        )
 
         latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
 
@@ -110,6 +133,15 @@ class SafetyVerificationEngine:
                 redacted_transcript=redacted_text,
                 rationale=f"Tier 2 high-confidence semantic match ({t2_diag['top_category']})",
             )
+            self.tier3.record_turn_context(
+                turn.call_id,
+                turn.turn_index,
+                turn.speaker.value,
+                redacted_text,
+                t1_risk,
+                [v.category.value for v in t1_violations],
+                has_pii=any(v.category == ViolationCategory.PII_LEAK for v in t1_violations),
+            )
             entry, _ = self.ledger.commit(turn.turn_index, verdict, pre_scrubbed=True)
             self._record_latency(latency_ms)
             return entry.verdict
@@ -125,6 +157,15 @@ class SafetyVerificationEngine:
                 latency_ms=round(latency_ms, 4),
                 redacted_transcript=redacted_text,
                 rationale="Tier 1 PII redaction applied",
+            )
+            self.tier3.record_turn_context(
+                turn.call_id,
+                turn.turn_index,
+                turn.speaker.value,
+                redacted_text,
+                t1_risk,
+                [v.category.value for v in t1_violations],
+                has_pii=any(v.category == ViolationCategory.PII_LEAK for v in t1_violations),
             )
             entry, _ = self.ledger.commit(turn.turn_index, verdict, pre_scrubbed=True)
             self._record_latency(latency_ms)

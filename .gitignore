@@ -1,4 +1,4 @@
-﻿.venv/
+.venv/
 __pycache__/
 *.py[cod]
 *.class
@@ -9,3 +9,4 @@ dist/
 build/
 .DS_Store
 models/whisper/
+.cache/

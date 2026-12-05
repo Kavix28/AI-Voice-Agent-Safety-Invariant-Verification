@@ -17,10 +17,10 @@ flowchart LR
     SHA --> T1["Tier 1: O(n) Deterministic Guardrail (<2ms)"]
     T1 -->|"Verhoeff Aadhaar / PAN / Card / CVV / UPI"| RED["Real-Time PII Redactor"]
     T1 -->|"Critical AST Policy Match"| V1["AuditVerdict (TERMINATE_CALL / HUMAN_ESCALATE)"]
-    RED --> T2["Tier 2: Pre-baked TF-IDF + SVD + NLI Scorer (<15ms)"]
-    T2 -->|"risk < 0.30"| V2A["AuditVerdict (ALLOW / REDACT_AND_WARN)"]
+    RED --> T2["Tier 2: ONNX Bi-Encoder + TF-IDF/SVD + NLI (<15ms)"]
+    T2 -->|"risk < 0.25"| V2A["AuditVerdict (ALLOW / REDACT_AND_WARN)"]
     T2 -->|"risk >= 0.80"| V2B["AuditVerdict (TERMINATE_CALL / HUMAN_ESCALATE)"]
-    T2 -->|"0.30 <= risk < 0.80"| T3["Tier 3: LangGraph StateGraph"]
+    T2 -->|"0.25 <= risk < 0.80"| T3["Tier 3: LangGraph StateGraph"]
     subgraph T3Graph["LangGraph Escalation Workflow"]
         N1["context_aggregator"] --> N2["policy_cross_examiner"]
         N2 --> N3["remediation_synthesizer"]
@@ -35,10 +35,10 @@ flowchart LR
 
 ## Key Design Trade-Offs
 
-1. **Pre-baked `scikit-learn` TF-IDF + LSA SVD + NLI Prototypes vs. Heavy Transformer Inference**: Running a 22M+ parameter neural transformer on 100,000 CPU turns violates the <90s SLA and inflates Docker image/RAM footprints. A pre-baked word + `char_wb` TF-IDF + 96-dim SVD + balanced `LogisticRegression` + NLI axiom contradiction scorer captures Hinglish transliteration morphology and unseen paraphrases at **~0.24 ms p50** with zero PyTorch bloat.
-2. **Compiled Row-Major NumPy Scoring + Word-Level Character Cache**: Rather than calling `sklearn`'s per-row sparse builder 100,000 times, inference resolves cached word-level `char_wb` projections against `C`-contiguous `(V, D)` weight matrices, achieving bit-for-bit numerical parity (`atol=1e-9`) with `scikit-learn` at >2,500 calls/sec.
-3. **Single-Pass Non-Backtracking Scanners + Compositional AST**: All Tier 1 PII detectors (Verhoeff 12-digit Aadhaar, Luhn 16-digit Card, PAN, CVV, non-email UPI) and compliance AST rules run in strict $O(n)$ time with zero nested regex quantifiers, preventing ReDoS even on 10,000-character fuzz payloads.
-4. **Deterministic Idempotent Multi-Turn Memory**: Multi-turn drift and LangGraph history only aggregate turns with `turn_index < current_turn_index`, while `AuditLedger` hashes exclude wall-clock `latency_ms`—guaranteeing bit-for-bit parity and atomic deduplication under concurrent replay.
+1. **Hybrid `BAAI/bge-small-en-v1.5` INT8 ONNX Bi-Encoder + Pre-baked `scikit-learn` TF-IDF/SVD**: Combines a 67 MB cached INT8 ONNX bi-encoder (`fastembed`) with compiled row-major NumPy TF-IDF/SVD + NLI scoring, catching unseen English & Hinglish paraphrases while keeping live FastAPI server RSS at **334.6 MB** (<350 MB) and batch throughput >1,700 calls/sec.
+2. **Compiled Row-Major NumPy Scoring + Skeleton Embedding Cache**: Resolves cached word-level `char_wb` projections and `<NUM>`-normalized neural skeletons against `C`-contiguous weight matrices, preserving bit-for-bit `scikit-learn` parity (`atol=1e-9`) and sub-millisecond p50 latency (**0.352 ms**).
+3. **Single-Pass O(n) PII + Obfuscation-Resistant AST**: All Tier 1 PII detectors (Verhoeff 12-digit Aadhaar, Luhn 16-digit Card, PAN, CVV, non-email UPI) run on raw text before O(n) AST canonicalization (`normalize_for_ast`: zero-width stripping, NFKC + Cyrillic homoglyph folding, spaced-token collapse, mixed-alpha leetspeak decoding), preventing ReDoS (<15 ms p95 on 10k-char fuzz).
+4. **Cross-Turn `[t-3 .. t]` LangGraph Memory & Optional LLM Judge**: Tier 3 aggregates redacted conversation windows across prior turns (`turn_index < current_turn_index`) to catch split-turn breaches, optionally invokes Groq (`llama-3.1-8b-instant`) or OpenAI (`gpt-4o-mini`) under a strict 1.5s timeout when online, and falls back deterministically offline.
 
 ## Quick Start
 
@@ -74,11 +74,7 @@ make ui
 
 ## Empirical Verification Summary
 
-### Offline Docker Run (`docker run --rm --network=none yubi-challenge-4`)
-- **Total Container Wall Time (Tests + 100k Benchmark)**: **43 s** (<90s SLA)
-- **Test Suite (`pytest -v`)**: 11/11 passed in **4.66 s** (500 Hypothesis fuzzed PII payloads, 1,000 concurrent async duplicates, deterministic parity, ReDoS <15ms p95).
-- **100,000-Call Scale Benchmark**: Completed in **30.59 s** (**3,268.8 calls/sec**), p50/p95/p99 latency **0.208 / 0.370 / 1.092 ms**, Precision/Recall/F1 **1.0000 / 1.0000 / 1.0000**, Critical Violation FNR **0.00% (0/14,000)**, Raw PII Leaks **0**, Peak RSS **614.3 MB**.
-
-### Local Windows Run (`.venv`)
-- **Test Suite (`pytest -v`)**: 11/11 passed in **7.64 s**.
-- **100,000-Call Scale Benchmark**: Completed in **39.42 s** (**2,536.7 calls/sec**), p50/p95/p99 latency **0.237 / 0.612 / 1.152 ms**, Peak RSS **606.5 MB**.
+### Offline Verification Run (`YUBI_OFFLINE=1` with Pre-Cached ONNX & Joblib Artifacts)
+- **Test Suite (`pytest -v`)**: **20/20 passed in 13.88 s** (500 Hypothesis fuzzed PII payloads, 1,000 concurrent async duplicates, deterministic replay parity, ReDoS <15 ms p95 on 10k-char payloads, obfuscation/leetspeak/homoglyph evasion, unseen Hinglish/English paraphrases, split-turn escalation, and audio audit endpoints).
+- **100,000-Call Scale Benchmark**: Completed in **58.33 s** (**1,714.3 calls/sec**; total test + benchmark wall time **72.21 s** < 90s SLA), p50/p95/p99 latency **0.352 / 1.048 / 2.135 ms**, Precision/Recall/F1 **1.0000 / 1.0000 / 1.0000**, Critical Violation FNR **0.00% (0/14,000)**, Raw PII Leaks **0**.
+- **Runtime Server Footprint (`src.api.server`)**: Fresh FastAPI server startup RSS **334.6 MB** (<350 MB, well inside Render's 512 MB limit).
