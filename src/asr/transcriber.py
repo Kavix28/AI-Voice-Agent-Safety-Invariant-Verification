@@ -17,6 +17,28 @@ DEFAULT_WHISPER_DIR = Path(
 )
 
 
+def _ensure_pyav_compat() -> None:
+    """Strip legacy metadata_errors kwarg removed in PyAV 19 when called by faster-whisper."""
+    import av
+
+    if getattr(av.open, "_yubi_compat_wrapped", False):
+        return
+    orig_open = av.open
+
+    def _compat_open(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return orig_open(*args, **kwargs)
+        except TypeError as exc:
+            if "metadata_errors" in kwargs and "metadata_errors" in str(exc):
+                cleaned = dict(kwargs)
+                cleaned.pop("metadata_errors", None)
+                return orig_open(*args, **cleaned)
+            raise
+
+    _compat_open._yubi_compat_wrapped = True
+    av.open = _compat_open
+
+
 class AudioTranscriptionError(ValueError):
     """Raised when uploaded audio is empty, oversized, corrupt, or unintelligible."""
 
@@ -46,6 +68,7 @@ class AudioTranscriber:
             return self._model
         with self._model_lock:
             if self._model is None:
+                _ensure_pyav_compat()
                 from faster_whisper import WhisperModel
 
                 self._download_root.mkdir(parents=True, exist_ok=True)
