@@ -208,6 +208,8 @@ def test_fastapi_endpoints_and_dashboard() -> None:
     assert "Run Live 50-Call Burst" in res_ui.text
     assert "Download Verified Ledger JSON" in res_ui.text
     assert "New Call Session" in res_ui.text
+    assert "Decision Logic &amp; Policy Rationale" in res_ui.text
+    assert "Reason / Rule Summary" in res_ui.text
 
     aadhaar = verhoeff_generate("71234567890")
     res_turn = client.post(
