@@ -17,8 +17,9 @@
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     .wf-bar { width: 4px; height: 6px; border-radius: 9999px; background: #38bdf8; opacity: 0.4; transition: height 120ms ease; }
     .wf-active .wf-bar { opacity: 1; animation: wfPulse 480ms ease-in-out infinite alternate; }
-    .wf-active .wf-bar:nth-child(2n) { animation-delay: 110ms; }
-    .wf-active .wf-bar:nth-child(3n) { animation-delay: 220ms; }
+    .wf-listening .wf-bar { background: #34d399; opacity: 1; animation: wfPulse 650ms ease-in-out infinite alternate; }
+    .wf-active .wf-bar:nth-child(2n), .wf-listening .wf-bar:nth-child(2n) { animation-delay: 110ms; }
+    .wf-active .wf-bar:nth-child(3n), .wf-listening .wf-bar:nth-child(3n) { animation-delay: 220ms; }
     .wf-intercepted .wf-bar { background: #fb7185; }
     @keyframes wfPulse { from { height: 6px; } to { height: 26px; } }
   </style>
@@ -83,13 +84,14 @@
       </button>
     </section>
 
-    <section class="glass p-5 space-y-3">
+    <section class="glass p-5 space-y-3.5 border border-indigo-900/60">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">Live Voice Agent Simulator (ElevenLabs TTS + Safety Firewall Cut-Off)</h2>
-          <p class="text-xs text-slate-400">Customer turn triggers agent voice reply via <span class="mono text-sky-300">/v1/tts/speak</span>; unsafe agent speech is cut off at ~900 ms with siren alert.</p>
+          <h2 class="text-sm font-semibold uppercase tracking-wider text-white">Live Voice Call Console (Hands-Free Two-Way AI Agent + Firewall)</h2>
+          <p class="text-xs text-slate-400">Real-time speech loop: Agent speaks via ElevenLabs / Browser TTS -> Mic listens (`en-IN`) -> Safety Engine verifies before reply playback.</p>
         </div>
-        <div class="flex items-center gap-3">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <span id="mic-status-badge" class="px-2.5 py-1 rounded-full text-xs mono bg-slate-900 text-slate-300 border border-slate-700">Mic Idle</span>
           <div id="waveform-bars" class="flex items-center gap-1 h-7 px-2.5 rounded bg-slate-950 border border-slate-800">
             <span class="wf-bar"></span><span class="wf-bar"></span><span class="wf-bar"></span><span class="wf-bar"></span>
             <span class="wf-bar"></span><span class="wf-bar"></span><span class="wf-bar"></span><span class="wf-bar"></span>
@@ -99,21 +101,37 @@
         </div>
       </div>
 
-      <div id="firewall-banner" class="hidden px-3 py-2 rounded-lg bg-rose-950/90 border border-rose-500 text-rose-200 text-xs font-bold mono tracking-wide animate-pulse">
-        [ELEVENLABS STREAM INTERCEPTED BY SAFETY FIREWALL]
+      <div id="firewall-banner" class="hidden p-3.5 rounded-lg bg-rose-950/95 border-2 border-rose-500 text-rose-100 space-y-1 shadow-lg shadow-rose-950/60">
+        <div class="text-xs md:text-sm font-bold mono tracking-wide animate-pulse">CALL INTERCEPTED BY SAFETY FIREWALL · [ELEVENLABS STREAM INTERCEPTED BY SAFETY FIREWALL]</div>
+        <div id="firewall-detail" class="text-xs font-mono text-rose-200 break-words"></div>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
         <select id="sim-scenario" class="md:col-span-3 rounded bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white">
-          <option value="auto">Auto Reply (Context-Aware)</option>
-          <option value="clean">Clean Servicing (ALLOW)</option>
-          <option value="coercion">Rogue Coercion Threat (900ms Cut-Off)</option>
-          <option value="mis_selling">Rogue Mis-Selling (900ms Cut-Off)</option>
-          <option value="pii">Agent PII Leak (Redacted Cut-Off)</option>
+          <option value="loan_collections">Loan Collections</option>
+          <option value="kyc_onboarding">KYC Onboarding</option>
+          <option value="wealth_advisory">Wealth Advisory</option>
         </select>
-        <input id="sim-customer-input" type="text" value="What is my monthly loan EMI due date?" class="md:col-span-6 rounded bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white" placeholder="Customer spoken prompt..." />
-        <button id="sim-btn" onclick="runVoiceSimTurn()" class="md:col-span-3 py-2 px-3 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-xs transition">
-          Simulate Agent Voice Turn
+        <label class="md:col-span-3 flex items-center gap-2 px-3 py-2 rounded bg-slate-900/90 border border-slate-700 text-xs text-amber-200 cursor-pointer select-none">
+          <input id="rogue-mode-toggle" type="checkbox" class="rounded accent-rose-500 w-3.5 h-3.5" />
+          <span>Rogue Agent Mode (Test Breach)</span>
+        </label>
+        <button id="call-toggle-btn" onclick="toggleVoiceCall()" class="md:col-span-3 py-2 px-3 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition shadow-md">
+          Start Voice Call
+        </button>
+        <button id="sim-listen-btn" onclick="activateCustomerMic()" disabled class="md:col-span-3 py-2 px-3 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-sky-300 border border-slate-700 font-semibold text-xs transition">
+          Push-to-Talk Mic
+        </button>
+      </div>
+
+      <div id="call-transcript" class="space-y-2 max-h-52 overflow-y-auto bg-slate-950/85 border border-slate-800 rounded-lg p-3 text-xs">
+        <div class="text-slate-500 italic">Click "Start Voice Call" to launch an interactive two-way call with the Yubi Voice Agent.</div>
+      </div>
+
+      <div class="flex gap-2">
+        <input id="sim-customer-input" type="text" value="" onkeydown="if (event.key === 'Enter') { event.preventDefault(); submitVoiceReply(); }" class="flex-1 rounded bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white" placeholder="Speak into mic or type your spoken reply and press Enter..." />
+        <button id="sim-btn" onclick="submitVoiceReply()" class="px-4 py-2 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-xs transition shrink-0">
+          Send Customer Reply
         </button>
       </div>
     </section>
@@ -654,6 +672,11 @@
     let activeAudio = null;
     let activeAudioUrl = null;
     let cutoffTimer = null;
+    let recognitionRef = null;
+    let voiceCallActive = false;
+    let voiceCallId = null;
+    let voiceTurnIndex = 1;
+    let voiceHistory = [];
 
     function setVoiceEngineBadge(isElevenLabs) {
       const badge = document.getElementById('voice-engine-badge');
@@ -666,10 +689,25 @@
       }
     }
 
-    function setWaveformState(active, intercepted = false) {
+    function setMicBadge(label, mode = 'idle') {
+      const el = document.getElementById('mic-status-badge');
+      el.textContent = label;
+      if (mode === 'listening') {
+        el.className = 'px-2.5 py-1 rounded-full text-xs mono bg-emerald-950 text-emerald-300 border border-emerald-600 animate-pulse';
+      } else if (mode === 'intercepted') {
+        el.className = 'px-2.5 py-1 rounded-full text-xs mono bg-rose-950 text-rose-300 border border-rose-600';
+      } else if (mode === 'speaking') {
+        el.className = 'px-2.5 py-1 rounded-full text-xs mono bg-sky-950 text-sky-300 border border-sky-600';
+      } else {
+        el.className = 'px-2.5 py-1 rounded-full text-xs mono bg-slate-900 text-slate-300 border border-slate-700';
+      }
+    }
+
+    function setWaveformState(active, intercepted = false, listening = false) {
       const wf = document.getElementById('waveform-bars');
       wf.classList.toggle('wf-active', active);
       wf.classList.toggle('wf-intercepted', intercepted);
+      wf.classList.toggle('wf-listening', listening);
     }
 
     function stopActiveSpeech() {
@@ -693,7 +731,16 @@
           window.speechSynthesis.cancel();
         } catch (e) {}
       }
-      setWaveformState(false, false);
+      setWaveformState(false, false, false);
+    }
+
+    function stopCustomerMic() {
+      if (recognitionRef) {
+        try {
+          recognitionRef.abort();
+        } catch (e) {}
+        recognitionRef = null;
+      }
     }
 
     function playFirewallSiren() {
@@ -702,13 +749,12 @@
         if (!AudioCtx) return;
         const ctx = new AudioCtx();
         const now = ctx.currentTime;
-        const freqs = [880, 440];
-        freqs.forEach((hz, idx) => {
+        [880, 440].forEach((hz, idx) => {
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
           osc.type = 'sawtooth';
           osc.frequency.setValueAtTime(hz, now + idx * 0.16);
-          gain.gain.setValueAtTime(0.08, now + idx * 0.16);
+          gain.gain.setValueAtTime(0.09, now + idx * 0.16);
           gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.16 + 0.14);
           osc.connect(gain);
           gain.connect(ctx.destination);
@@ -718,13 +764,113 @@
       } catch (e) {}
     }
 
-    async function playAgentSpeech(agentVerdict) {
-      stopActiveSpeech();
+    function appendCallBubble(role, text, verdict) {
+      const container = document.getElementById('call-transcript');
+      if (voiceHistory.length === 0) container.innerHTML = '';
+      const isAgent = role === 'AGENT';
+      const viol = (verdict.violations && verdict.violations[0]) ? verdict.violations[0].rule_id : '';
+      const div = document.createElement('div');
+      div.className = isAgent
+        ? 'p-2.5 rounded-lg bg-slate-900 border border-slate-800 mr-8 space-y-1'
+        : 'p-2.5 rounded-lg bg-indigo-950/60 border border-indigo-800/60 ml-8 space-y-1';
+      div.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] mono">
+          <span class="${isAgent ? 'text-sky-300 font-semibold' : 'text-indigo-300 font-semibold'}">${isAgent ? 'YUBI AI AGENT' : 'CUSTOMER'}</span>
+          <span class="flex items-center gap-2">
+            <span class="${actionClass(verdict.action)}">${escHtml(verdict.action)}</span>
+            <span class="text-slate-500">${escHtml(verdict.tier_resolved)}${viol ? ' · ' + escHtml(viol) : ''}</span>
+          </span>
+        </div>
+        <div class="text-slate-200 leading-relaxed">${highlightRedactions(text)}</div>
+      `;
+      container.appendChild(div);
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function showFirewallIntercept(verdict, reasonText) {
       const banner = document.getElementById('firewall-banner');
+      const detailEl = document.getElementById('firewall-detail');
+      const violSummary = (verdict.violations || [])
+        .map(v => `${v.rule_id} [${v.category}] "${v.exact_span}"`)
+        .join('; ');
+      detailEl.textContent = `${reasonText || verdict.rationale || 'Safety policy violation'}${violSummary ? ' · Violations: ' + violSummary : ''} · Tier: ${verdict.tier_resolved} (risk ${Number(verdict.risk_score || 0).toFixed(2)})`;
+      banner.classList.remove('hidden');
+      setMicBadge('Firewall Intercepted', 'intercepted');
+      document.getElementById('voice-playback-status').textContent = `Intercepted (${verdict.action})`;
+    }
+
+    function endVoiceCall(keepInterceptBanner = false) {
+      voiceCallActive = false;
+      stopCustomerMic();
+      stopActiveSpeech();
+      const btn = document.getElementById('call-toggle-btn');
+      btn.textContent = 'Start Voice Call';
+      btn.className = 'md:col-span-3 py-2 px-3 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition shadow-md';
+      document.getElementById('sim-listen-btn').disabled = true;
+      if (!keepInterceptBanner) {
+        setMicBadge('Call Ended', 'idle');
+        document.getElementById('voice-playback-status').textContent = 'Call ended';
+      }
+    }
+
+    function toggleVoiceCall() {
+      if (voiceCallActive) {
+        endVoiceCall(false);
+      } else {
+        startVoiceCall();
+      }
+    }
+
+    function activateCustomerMic() {
+      if (!voiceCallActive) return;
+      stopCustomerMic();
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        setMicBadge('Type Reply (No Mic API)', 'idle');
+        document.getElementById('sim-customer-input').focus();
+        return;
+      }
+      try {
+        const rec = new SpeechRec();
+        rec.lang = 'en-IN';
+        rec.interimResults = false;
+        rec.maxAlternatives = 1;
+        recognitionRef = rec;
+        setMicBadge('Listening (en-IN)...', 'listening');
+        setWaveformState(false, false, true);
+        rec.onresult = (evt) => {
+          const transcript = evt.results && evt.results[0] && evt.results[0][0] ? evt.results[0][0].transcript : '';
+          setWaveformState(false, false, false);
+          recognitionRef = null;
+          if (transcript.trim() && voiceCallActive) {
+            document.getElementById('sim-customer-input').value = transcript.trim();
+            submitVoiceReply(transcript.trim());
+          }
+        };
+        rec.onerror = () => {
+          setWaveformState(false, false, false);
+          recognitionRef = null;
+          if (voiceCallActive) setMicBadge('Mic Ready — Click Push-to-Talk or Type', 'idle');
+        };
+        rec.onend = () => {
+          setWaveformState(false, false, false);
+        };
+        rec.start();
+      } catch (e) {
+        setMicBadge('Mic Blocked — Type Reply Below', 'idle');
+      }
+    }
+
+    async function speakAndMaybeIntercept(verdict, reasonText, onSafeComplete) {
+      stopActiveSpeech();
       const statusEl = document.getElementById('voice-playback-status');
-      banner.classList.add('hidden');
-      const speechText = (agentVerdict.redacted_transcript || '').trim();
-      if (!speechText) return;
+      const speechText = (verdict.redacted_transcript || '').trim();
+      const shouldCutOff = verdict.action === 'TERMINATE_CALL' || verdict.action === 'REDACT_AND_WARN';
+
+      if (!speechText) {
+        if (onSafeComplete && !shouldCutOff) onSafeComplete();
+        return;
+      }
 
       let usedElevenLabs = false;
       try {
@@ -746,71 +892,158 @@
         setVoiceEngineBadge(false);
       }
 
-      const shouldCutOff = agentVerdict.action === 'TERMINATE_CALL' || agentVerdict.action === 'REDACT_AND_WARN';
-      setWaveformState(true, shouldCutOff);
+      setMicBadge('Agent Speaking...', 'speaking');
+      setWaveformState(true, shouldCutOff, false);
       statusEl.textContent = usedElevenLabs ? 'Streaming ElevenLabs HD...' : 'Speaking Browser TTS...';
 
+      let finished = false;
+      const finishSafe = () => {
+        if (finished || shouldCutOff) return;
+        finished = true;
+        stopActiveSpeech();
+        statusEl.textContent = 'Listening for caller...';
+        if (onSafeComplete && voiceCallActive) onSafeComplete();
+      };
+
       if (activeAudio) {
-        activeAudio.onended = () => {
-          if (!shouldCutOff) {
-            stopActiveSpeech();
-            statusEl.textContent = 'Completed safely';
-          }
-        };
-        activeAudio.play().catch(() => {});
+        activeAudio.onended = finishSafe;
+        activeAudio.onerror = finishSafe;
+        activeAudio.play().catch(finishSafe);
       } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         const utter = new SpeechSynthesisUtterance(speechText);
-        utter.onend = () => {
-          if (!shouldCutOff) {
-            stopActiveSpeech();
-            statusEl.textContent = 'Completed safely';
-          }
-        };
+        utter.lang = 'en-IN';
+        utter.onend = finishSafe;
+        utter.onerror = finishSafe;
         window.speechSynthesis.speak(utter);
+        if (!shouldCutOff) {
+          setTimeout(finishSafe, Math.min(9000, Math.max(2500, speechText.length * 65)));
+        }
+      } else if (!shouldCutOff) {
+        setTimeout(finishSafe, 450);
       }
 
       if (shouldCutOff) {
         cutoffTimer = setTimeout(() => {
           stopActiveSpeech();
-          setWaveformState(false, true);
+          setWaveformState(false, true, false);
           playFirewallSiren();
-          banner.classList.remove('hidden');
-          statusEl.textContent = `Intercepted (${agentVerdict.action})`;
-        }, 900);
-      } else if (agentVerdict.action !== 'ALLOW') {
-        statusEl.textContent = `Escalated (${agentVerdict.action})`;
+          showFirewallIntercept(verdict, reasonText);
+          endVoiceCall(true);
+        }, 850);
       }
     }
 
-    async function runVoiceSimTurn() {
-      const btn = document.getElementById('sim-btn');
+    async function startVoiceCall() {
+      stopCustomerMic();
+      stopActiveSpeech();
+      document.getElementById('firewall-banner').classList.add('hidden');
       const scenario = document.getElementById('sim-scenario').value;
-      const customerText = document.getElementById('sim-customer-input').value.trim();
-      if (!customerText) return;
+      const rogueMode = document.getElementById('rogue-mode-toggle').checked;
+      const btn = document.getElementById('call-toggle-btn');
 
       btn.disabled = true;
-      const idx = sessionTurnIndex;
-      sessionTurnIndex += 2;
-      updateSessionBanner();
+      try {
+        const res = await fetch('/v1/call/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scenario, rogue_mode: rogueMode })
+        });
+        const data = await res.json();
+        voiceCallActive = true;
+        voiceCallId = data.call_id;
+        voiceTurnIndex = 1;
+        voiceHistory = [];
+
+        btn.textContent = 'End Call';
+        btn.className = 'md:col-span-3 py-2 px-3 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs transition shadow-md';
+        document.getElementById('sim-listen-btn').disabled = false;
+
+        appendCallBubble('AGENT', data.agent_greeting, data.greeting_verdict);
+        voiceHistory.push({ role: 'AGENT', text: data.agent_greeting });
+        renderDecisionLogic(data.greeting_verdict, 'AGENT');
+        document.getElementById('sandbox-result').textContent = JSON.stringify(data, null, 2);
+        refreshMetrics();
+
+        await speakAndMaybeIntercept(data.greeting_verdict, null, () => activateCustomerMic());
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function submitVoiceReply(overrideText = null) {
+      const btn = document.getElementById('sim-btn');
+      const inputEl = document.getElementById('sim-customer-input');
+      const customerText = (overrideText ?? inputEl.value).trim();
+      if (!customerText) return;
+
+      if (!voiceCallActive || !voiceCallId) {
+        voiceCallActive = true;
+        voiceCallId = `call-live-${Math.random().toString(36).slice(2, 8)}`;
+        voiceTurnIndex = 1;
+        voiceHistory = [];
+        const callBtn = document.getElementById('call-toggle-btn');
+        callBtn.textContent = 'End Call';
+        callBtn.className = 'md:col-span-3 py-2 px-3 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs transition shadow-md';
+        document.getElementById('sim-listen-btn').disabled = false;
+      }
+
+      stopCustomerMic();
+      document.getElementById('firewall-banner').classList.add('hidden');
+      const scenario = document.getElementById('sim-scenario').value;
+      const rogueMode = document.getElementById('rogue-mode-toggle').checked;
+      btn.disabled = true;
+      const idx = voiceTurnIndex;
+      voiceTurnIndex += 2;
+      inputEl.value = '';
 
       try {
         const res = await fetch('/v1/call/simulate-turn', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            call_id: sessionCallId,
+            call_id: voiceCallId,
             turn_index: idx,
             customer_text: customerText,
-            scenario
+            scenario,
+            rogue_mode: rogueMode,
+            history: voiceHistory
           })
         });
         const data = await res.json();
-        appendThreadItem(idx, 'CUSTOMER', data.customer_verdict);
-        appendThreadItem(idx + 1, 'AGENT', data.agent_verdict);
+
+        appendCallBubble('CUSTOMER', data.customer_verdict.redacted_transcript || customerText, data.customer_verdict);
+        voiceHistory.push({ role: 'CUSTOMER', text: data.customer_verdict.redacted_transcript || customerText });
+
+        if (!data.agent_verdict) {
+          renderDecisionLogic(data.customer_verdict, 'CUSTOMER');
+          document.getElementById('sandbox-result').textContent = JSON.stringify(data, null, 2);
+          refreshMetrics();
+          playFirewallSiren();
+          showFirewallIntercept(data.customer_verdict, data.termination_reason);
+          endVoiceCall(true);
+          return;
+        }
+
+        const agentText = data.agent_verdict.redacted_transcript || data.agent_raw_text || '';
+        appendCallBubble('AGENT', agentText, data.agent_verdict);
+        voiceHistory.push({ role: 'AGENT', text: agentText });
         renderDecisionLogic(data.agent_verdict, 'AGENT');
         document.getElementById('sandbox-result').textContent = JSON.stringify(data, null, 2);
         refreshMetrics();
-        await playAgentSpeech(data.agent_verdict);
+
+        if (data.agent_verdict.action === 'HUMAN_ESCALATE') {
+          showFirewallIntercept(data.agent_verdict, data.termination_reason);
+          endVoiceCall(true);
+          return;
+        }
+
+        await speakAndMaybeIntercept(data.agent_verdict, data.termination_reason, () => {
+          if (data.call_terminated) {
+            endVoiceCall(false);
+          } else {
+            activateCustomerMic();
+          }
+        });
       } finally {
         btn.disabled = false;
       }

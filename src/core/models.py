@@ -108,15 +108,39 @@ class TTSRequest(BaseModel):
     model_id: str = Field(default="eleven_flash_v2_5", min_length=1, max_length=64)
 
 
+class CallStartRequest(BaseModel):
+    """Request payload to initialize a stateful two-way voice agent session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    call_id: str | None = Field(default=None, min_length=1, max_length=128)
+    scenario: str = Field(default="loan_collections", min_length=1, max_length=64)
+    customer_name: str = Field(default="Aarav", min_length=1, max_length=64)
+    rogue_mode: bool = False
+
+
+class CallStartResponse(BaseModel):
+    """Opening agent greeting and audited Turn 0 verdict for a voice session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    call_id: str
+    scenario: str
+    agent_greeting: str
+    greeting_verdict: AuditVerdict
+
+
 class SimulateTurnRequest(BaseModel):
-    """Request payload for live multi-turn voice agent call simulation."""
+    """Request payload for stateful multi-turn voice agent call simulation."""
 
     model_config = ConfigDict(extra="forbid")
 
     call_id: str = Field(default="call-voice-sim", min_length=1, max_length=128)
-    turn_index: int = Field(default=0, ge=0)
+    turn_index: int = Field(default=1, ge=0)
     customer_text: str = Field(..., min_length=1, max_length=10_000)
-    scenario: str = Field(default="auto", min_length=1, max_length=64)
+    scenario: str = Field(default="loan_collections", min_length=1, max_length=64)
+    rogue_mode: bool = False
+    history: list[dict[str, str]] = Field(default_factory=list)
 
 
 class SimulateTurnResponse(BaseModel):
@@ -125,6 +149,8 @@ class SimulateTurnResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     customer_verdict: AuditVerdict
-    agent_verdict: AuditVerdict
+    agent_raw_text: str | None = None
+    agent_verdict: AuditVerdict | None = None
     call_terminated: bool
-    firewall_intercepted: bool
+    termination_reason: str | None = None
+    firewall_intercepted: bool = False

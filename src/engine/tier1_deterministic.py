@@ -700,8 +700,11 @@ class Tier1DeterministicGuardrail:
                         else:
                             guard_lo = max(0, span_lo - clause.lookback)
                             guard_j = max(0, j - clause.lookback)
-                            if any(_active_guard(k) for k in range(guard_lo, span_lo)) or any(
-                                _active_guard(k) for k in range(guard_j, j)
+                            guard_idx = max(0, idx - min(3, clause.lookback))
+                            if (
+                                any(_active_guard(k) for k in range(guard_lo, span_lo))
+                                or any(_active_guard(k) for k in range(guard_j, j))
+                                or any(_active_guard(k) for k in range(guard_idx, idx))
                             ):
                                 continue
                     matched_span = (tokens[span_lo].start, tokens[span_hi].end)
