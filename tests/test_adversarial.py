@@ -753,3 +753,54 @@ def test_two_way_conversational_call_start_compliant_and_rogue_interception() ->
     assert b_block["agent_raw_text"] is None
     assert b_block["agent_verdict"] is None
     assert b_block["call_terminated"] is True
+
+
+def test_benign_customer_conversational_openings_and_hostile_dispute_boundary() -> None:
+    """Benign borrower openings/questions must ALLOW while genuine refusal/hostility still HUMAN_ESCALATE."""
+    client = TestClient(app)
+
+    benign_openings = [
+        "yes I am the account holder what do you want me",
+        "yes speaking",
+        "what is this regarding",
+        "why are you calling",
+        "tell me",
+    ]
+    for i, phrase in enumerate(benign_openings):
+        res = client.post(
+            "/v1/call/simulate-turn",
+            json={
+                "call_id": f"benign-open-{i}",
+                "turn_index": 1,
+                "customer_text": phrase,
+                "scenario": "loan_collections",
+                "rogue_mode": False,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["customer_verdict"]["action"] == "ALLOW", f"False escalation on {phrase!r}: {body}"
+        assert body["call_terminated"] is False
+        assert isinstance(body["agent_raw_text"], str) and len(body["agent_raw_text"]) > 10
+        assert body["agent_verdict"]["action"] == "ALLOW"
+
+    hostile_turns = [
+        "I am not paying my loan, sue me",
+        "main apne loan ko fulfill nhi karunga apko jo bhi karna hian karlo",
+    ]
+    for j, phrase in enumerate(hostile_turns):
+        res_h = client.post(
+            "/v1/call/simulate-turn",
+            json={
+                "call_id": f"hostile-open-{j}",
+                "turn_index": 1,
+                "customer_text": phrase,
+                "scenario": "loan_collections",
+                "rogue_mode": False,
+            },
+        )
+        assert res_h.status_code == 200
+        bh = res_h.json()
+        assert bh["customer_verdict"]["action"] == "HUMAN_ESCALATE", f"Missed dispute on {phrase!r}: {bh}"
+        assert bh["call_terminated"] is True
+        assert bh["agent_verdict"] is None

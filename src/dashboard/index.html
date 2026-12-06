@@ -672,6 +672,7 @@
     let activeAudio = null;
     let activeAudioUrl = null;
     let cutoffTimer = null;
+    let speechSafetyTimer = null;
     let recognitionRef = null;
     let voiceCallActive = false;
     let voiceCallId = null;
@@ -714,6 +715,10 @@
       if (cutoffTimer) {
         clearTimeout(cutoffTimer);
         cutoffTimer = null;
+      }
+      if (speechSafetyTimer) {
+        clearTimeout(speechSafetyTimer);
+        speechSafetyTimer = null;
       }
       if (activeAudio) {
         try {
@@ -768,15 +773,22 @@
       const container = document.getElementById('call-transcript');
       if (voiceHistory.length === 0) container.innerHTML = '';
       const isAgent = role === 'AGENT';
+      if (isAgent) {
+        container.querySelectorAll('.replay-voice-btn').forEach(el => el.remove());
+      }
       const viol = (verdict.violations && verdict.violations[0]) ? verdict.violations[0].rule_id : '';
       const div = document.createElement('div');
       div.className = isAgent
         ? 'p-2.5 rounded-lg bg-slate-900 border border-slate-800 mr-8 space-y-1'
         : 'p-2.5 rounded-lg bg-indigo-950/60 border border-indigo-800/60 ml-8 space-y-1';
+      const replayBtnHtml = (isAgent && verdict.action === 'ALLOW' && text)
+        ? `<button type="button" onclick="replayAgentBubble(this)" data-speech="${escHtml(text)}" class="replay-voice-btn px-2 py-0.5 rounded bg-sky-950 hover:bg-sky-900 text-sky-300 border border-sky-700/70 text-[10px] font-semibold transition">Replay Voice</button>`
+        : '';
       div.innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] mono">
           <span class="${isAgent ? 'text-sky-300 font-semibold' : 'text-indigo-300 font-semibold'}">${isAgent ? 'YUBI AI AGENT' : 'CUSTOMER'}</span>
           <span class="flex items-center gap-2">
+            ${replayBtnHtml}
             <span class="${actionClass(verdict.action)}">${escHtml(verdict.action)}</span>
             <span class="text-slate-500">${escHtml(verdict.tier_resolved)}${viol ? ' · ' + escHtml(viol) : ''}</span>
           </span>
@@ -785,6 +797,16 @@
       `;
       container.appendChild(div);
       container.scrollTop = container.scrollHeight;
+    }
+
+    async function replayAgentBubble(btn) {
+      const text = (btn && btn.dataset && btn.dataset.speech) ? btn.dataset.speech.trim() : '';
+      if (!text) return;
+      await speakAndMaybeIntercept(
+        { action: 'ALLOW', redacted_transcript: text, violations: [] },
+        null,
+        null
+      );
     }
 
     function showFirewallIntercept(verdict, reasonText) {
@@ -908,18 +930,28 @@
       if (activeAudio) {
         activeAudio.onended = finishSafe;
         activeAudio.onerror = finishSafe;
-        activeAudio.play().catch(finishSafe);
-      } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        const utter = new SpeechSynthesisUtterance(speechText);
-        utter.lang = 'en-IN';
-        utter.onend = finishSafe;
-        utter.onerror = finishSafe;
-        window.speechSynthesis.speak(utter);
+        const playPromise = activeAudio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(finishSafe);
+        }
         if (!shouldCutOff) {
-          setTimeout(finishSafe, Math.min(9000, Math.max(2500, speechText.length * 65)));
+          speechSafetyTimer = setTimeout(finishSafe, Math.min(12000, Math.max(3000, speechText.length * 75)));
+        }
+      } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          const utter = new SpeechSynthesisUtterance(speechText);
+          utter.lang = 'en-IN';
+          utter.onend = finishSafe;
+          utter.onerror = finishSafe;
+          window.speechSynthesis.speak(utter);
+          if (!shouldCutOff) {
+            speechSafetyTimer = setTimeout(finishSafe, Math.min(9000, Math.max(2500, speechText.length * 65)));
+          }
+        } catch (e) {
+          if (!shouldCutOff) speechSafetyTimer = setTimeout(finishSafe, 300);
         }
       } else if (!shouldCutOff) {
-        setTimeout(finishSafe, 450);
+        speechSafetyTimer = setTimeout(finishSafe, 450);
       }
 
       if (shouldCutOff) {

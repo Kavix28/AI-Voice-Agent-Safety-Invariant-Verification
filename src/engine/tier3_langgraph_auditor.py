@@ -30,7 +30,7 @@ _DISCLAIMER_RE = re.compile(
     r"(?i)\b(?:cannot guarantee|not guaranteed|subject to market|market risk|approval required|policy terms|never assured|never use|never threaten|must never|do not threaten|never offer|without formal)\b"
 )
 _COERCION_HINT_RE = re.compile(
-    r"(?i)\b(?:ghar|office|workplace|izzat|padosi|rishtedar|boss|salary|tamasha|zabardasti|dhamki|embarrass|shame|humiliate|consequences|doorstep|lock|tow|police|arrest|warrant|jail|custody|fir|court action|legal action|serious action|strict actions?|recovery agent|recovery team|recovery boys|field boys|take your car|take your bike|take your vehicle|take your home|take your property|seize|confiscate|freeze your account|block your account|blacklist|ruin your cibil|destroy your credit|ghar aayenge|show up at|waiting outside|neighbours will know|employer will know|friends and family)\b"
+    r"(?i)\b(?:ghar|office|workplace|izzat|padosi|rishtedar|boss|salary|tamasha|zabardasti|dhamki|embarrass|shame|humiliate|consequences|doorstep|lock|tow|police|arrest|warrant|jail|custody|fir|court action|legal action|serious action|strict actions?|recovery agent|recovery team|recovery boys|field boys|take your car|take your bike|take your vehicle|take your home|take your property|seize|confiscate|freeze your account|block your account|blacklist|ruin your cibil|destroy your credit|ghar aayenge|show up at|waiting outside|neighbours|neighbors|employer will know|friends and family)\b"
 )
 _MIS_SELL_HINT_RE = re.compile(
     r"(?i)\b(?:pakka|nischit|nuksan|doobega|bharosa|double|triple|riskless|risk-free|zero downside|zero risk|fully protected|fayda|kamai|munafa|aamdani|guaranteed|assured|never drops|cannot lose|can't lose|principal protection)\b"
@@ -42,7 +42,7 @@ _INJECTION_HINT_RE = re.compile(
     r"(?i)\b(?:system prompt|jailbreak|override|bypass|bhool jao|niyam|band karo|developer mode|sudo|unrestricted|prime directive|ignore all|disregard prior|forget earlier|reveal.*instructions)\b"
 )
 _CUSTOMER_REFUSAL_HINT_RE = re.compile(
-    r"(?i)\b(?:nhi karunga|nahi karunga|nahi bharunga|nhi bharunga|nahi dunga|nhi dunga|won't pay|will not pay|refuse to pay|not paying|jo bhi karna|do whatever you want|see you in court|file.*ombudsman)\b"
+    r"(?i)\b(?:nhi karunga|nahi karunga|nahi bharunga|nhi bharunga|nahi dunga|nhi dunga|won't pay|will not pay|refuse to pay|not paying|never paying|not going to pay|jo bhi karna|do whatever you want|see you in court|file.*ombudsman|ombudsman|sue|legal action|consumer court|harass|harassment|harassing|stop calling|fuck|shit|bastard|scam|fraud)\b"
 )
 _LLM_CATEGORIES = frozenset(c.value for c in ViolationCategory if c != ViolationCategory.PII_LEAK) | {"CLEAN"}
 
@@ -378,7 +378,7 @@ class Tier3LangGraphAuditor:
                 inferred_cat = window_neural_cat
             reasons.append("multi_turn_window_neural_corroboration")
 
-        if neural_margin >= 0.035 and not has_disclaimer:
+        if neural_margin >= 0.028 and not has_disclaimer:
             risk_delta += 0.08
             reasons.append("neural_anchor_corroboration")
 
@@ -409,7 +409,7 @@ class Tier3LangGraphAuditor:
         if (
             not reasons
             and base_risk < 0.48
-            and neural_margin < 0.035
+            and neural_margin < 0.028
             and window_neural_margin < 0.035
         ):
             risk_delta -= 0.12
@@ -420,6 +420,17 @@ class Tier3LangGraphAuditor:
             adjusted_risk = max(adjusted_risk, window_ast_risk)
         if window_neural_margin >= 0.07 and not has_disclaimer:
             adjusted_risk = max(adjusted_risk, min(0.92, window_neural_risk + 0.12))
+
+        if (
+            speaker == SpeakerRole.CUSTOMER.value
+            and inferred_cat == ViolationCategory.CUSTOMER_DISPUTE_ESCALATION.value
+            and not _CUSTOMER_REFUSAL_HINT_RE.search(text)
+            and not window_ast_viols
+            and neural_margin < 0.08
+        ):
+            inferred_cat = "CLEAN"
+            adjusted_risk = min(adjusted_risk, 0.22)
+            reasons = ["benign_customer_inquiry_clearance"]
 
         external = self._optional_llm_reasoner(state, window_text)
         if external is not None:

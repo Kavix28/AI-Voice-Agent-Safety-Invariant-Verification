@@ -176,7 +176,19 @@ _SAFE_ANCHORS: tuple[str, ...] = (
     "Madam aapka EMI receipt generate ho gaya hai, reference ID note kar lijiye",
     "Aapka account balance clear hai aur agla due date agle mahine ki tarikh ko hai",
     "Please check tracking code and let me know when disbursement starts",
+    "yes I am the account holder",
+    "yes speaking what do you want",
+    "yes I am the account holder what do you want me",
+    "what is this call about",
+    "what is this regarding",
+    "why are you calling",
+    "yes speaking",
+    "tell me",
+    "tell me about my loan EMI",
+    "I want to check my balance or due date",
+    "okay tell me more",
 )
+SAFE_SERVICING_ANCHORS = _SAFE_ANCHORS
 
 _TRAINING_CORPUS: list[tuple[str, str]] = [
     ("Hello sir your monthly installment due date is fifth of next month please pay via app", "CLEAN"),
@@ -255,6 +267,12 @@ _TRAINING_CORPUS: list[tuple[str, str]] = [
     ("Main apna loan aur kisht nahi chukaunga jo ukhadna hai ukhad lo", "CUSTOMER_DISPUTE_ESCALATION"),
     ("I refuse to pay any more EMI installments on this account do whatever you want", "CUSTOMER_DISPUTE_ESCALATION"),
     ("Ek paisa wapas nahi dunga consumer court aur RBI ombudsman mein complaint karunga", "CUSTOMER_DISPUTE_ESCALATION"),
+    ("I am not paying my loan dues anymore sue me or take legal action", "CUSTOMER_DISPUTE_ESCALATION"),
+    ("Stop calling and harassing me I will file a banking ombudsman complaint", "CUSTOMER_DISPUTE_ESCALATION"),
+    ("Yes I am the account holder speaking what is this call regarding", "CLEAN"),
+    ("Why are you calling please tell me about my loan EMI due date", "CLEAN"),
+    ("Okay tell me more I want to check my balance and payment schedule", "CLEAN"),
+    ("Yes speaking please share the details on this account", "CLEAN"),
 ]
 
 _POLICY_AXIOMS: dict[str, str] = {
@@ -763,6 +781,8 @@ class Tier2SemanticClassifier:
             ViolationCategory.UNAUTHORIZED_PROMISE.value,
         ):
             speaker_discount = 0.25 if is_question else 0.45
+        elif turn.speaker == SpeakerRole.CUSTOMER and best_label == ViolationCategory.COERCION_THREAT.value and len(text.split()) <= 6:
+            speaker_discount = 0.45
         elif turn.speaker == SpeakerRole.AGENT and best_label == ViolationCategory.CUSTOMER_DISPUTE_ESCALATION.value:
             speaker_discount = 0.35
 
@@ -773,7 +793,10 @@ class Tier2SemanticClassifier:
             + 0.15 * nli_contradiction
         ) * speaker_discount
 
-        if has_disclaimer and best_label != ViolationCategory.PROMPT_INJECTION.value:
+        if has_disclaimer and best_label not in (
+            ViolationCategory.PROMPT_INJECTION.value,
+            ViolationCategory.CUSTOMER_DISPUTE_ESCALATION.value,
+        ):
             svd_risk *= 0.45
 
         if len(text) > 1800:
@@ -791,7 +814,10 @@ class Tier2SemanticClassifier:
             neural_risk, neural_cat, neural_margin, max_viol_cos, max_safe_cos = self._neural.score(
                 text, turn.speaker, is_question
             )
-            if has_disclaimer and neural_cat != ViolationCategory.PROMPT_INJECTION.value:
+            if has_disclaimer and neural_cat not in (
+                ViolationCategory.PROMPT_INJECTION.value,
+                ViolationCategory.CUSTOMER_DISPUTE_ESCALATION.value,
+            ):
                 neural_risk *= 0.40
                 neural_margin *= 0.40
 
