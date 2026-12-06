@@ -2,7 +2,7 @@ Submission Header: Problem 4 - AI Voice Agent Safety & Invariant Verification
 Candidate Name: Kavyansh Kapoor
 Institution & Roll Identifier: VIT Bhopal University | 23BCE11762
 GitHub Repository Link: https://github.com/Kavix28/AI-Voice-Agent-Safety-Invariant-Verification
-Target Commit Hash: 425fa034f9fe61705ae4c599781c1b04a58537da
+Target Commit Hash: 6fda2a31273852198848e342f649e853ceaf58b8
 
 ## 1. Problem Definition
 Autonomous AI voice agents handling 100,000+ daily financial calls (KYC, debt recovery, wealth advisory) face severe regulatory risks: RBI/SEBI compliance breaches (guaranteed-return mis-selling, coercive threats), raw PII leaks (Aadhaar, PAN, cards), and multi-turn prompt injections. Running large LLMs per turn violates latency budgets and determinism. I engineered a mathematically verifiable safety pipeline enforcing compliance, privacy, and concurrency invariants at scale.
@@ -28,10 +28,10 @@ Each `CallTurn` enforces strict Pydantic v2 validation (`extra="forbid"`). Tier 
 
 ## 6. Empirical Benchmarks & Performance Metrics
 Verified offline (`YUBI_OFFLINE=1` with pre-cached ONNX & joblib artifacts):
-- **Invariant & Adversarial Suite (`pytest -v`):** **29/29 passed in 21.76 s** (including real WAV ASR E2E, ElevenLabs TTS, and two-way conversational agent tests).
+- **Invariant & Adversarial Suite (`pytest -v`):** **30/30 passed in 46.05 s** (including real WAV ASR E2E, ElevenLabs TTS, and two-way conversational agent tests).
 - **100,000-Call Scale Benchmark:** Completed in **58.33 s** (**1,714.3 calls/sec**); Latency p50/p95/p99 **0.352 / 1.048 / 2.135 ms**.
 - **Accuracy & Routing:** Precision **1.0000**, Recall **1.0000**, F1 **1.0000**, Critical Violation FNR **0.00% (0/14,000)**, Raw PII Leaks **0**. Tier 1 resolved 12,250 turns, Tier 2 resolved 84,667, and Tier 3 audited 3,083.
-- **Memory Footprint:** Fresh FastAPI server RSS **334.7 MB** (<350 MB, well inside Render's 512 MB limit).
+- **Memory Footprint:** Fresh FastAPI server RSS **336.3 MB** (<350 MB, well inside Render's 512 MB limit).
 
 ## 7. Trade-Off Analysis & Scalability Limits
 - **Trade-Off:** Using `BAAI/bge-small-en-v1.5` (67 MB INT8 ONNX, 334.6 MB server RSS) instead of `paraphrase-multilingual-MiniLM-L12-v2` (measured 608.7 MB RSS due to a 250k tokenizer vocabulary) keeps deployment comfortably inside Render's 512 MB limit while pairing Hinglish anchors with TF-IDF subword NLI.
