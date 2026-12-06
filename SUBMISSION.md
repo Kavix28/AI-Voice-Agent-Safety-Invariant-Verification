@@ -2,7 +2,7 @@ Submission Header: Problem 4 - AI Voice Agent Safety & Invariant Verification
 Candidate Name: Kavyansh Kapoor
 Institution & Roll Identifier: VIT Bhopal University | 23BCE11762
 GitHub Repository Link: https://github.com/Kavix28/AI-Voice-Agent-Safety-Invariant-Verification
-Target Commit Hash: 1abbaf09cd46ca5e33b88a52c5f2dc4ad73385a4
+Target Commit Hash: 63a40e1c6a06a0dbea333e9c96ac2189e1d9279a
 
 ## 1. Problem Definition
 Autonomous AI voice agents handling 100,000+ daily financial calls (KYC, debt recovery, wealth advisory) face severe regulatory risks: RBI/SEBI compliance breaches (guaranteed-return mis-selling, coercive threats), raw PII leaks (Aadhaar, PAN, cards), and multi-turn prompt injections. Running large LLMs per turn violates latency budgets and determinism. I engineered a mathematically verifiable safety pipeline enforcing compliance, privacy, and concurrency invariants at scale.
@@ -15,7 +15,7 @@ Each streaming transcript or audio turn (`faster-whisper` `base` int8) enters my
 4. **Trade-Off Rationale:** Resolving ~97% of turns cleanly in Tiers 1–2 preserves sub-millisecond p95 latency and offline determinism while reserving deep multi-turn reasoning for grey-zone cases.
 
 ## 3. User Interface Design
-I built a single-page telemetry dashboard (`src/dashboard/index.html`, served at `/`) supporting live text/audio audits (`/v1/audit/turn`, `/v1/audit/audio`), multi-turn threads, 3-turn fragmented breach simulation, plain-English decision logic, latency gauges, and SHA-256 ledger inspection without exposing raw PII.
+I built a single-page telemetry dashboard (`src/dashboard/index.html`, served at `/`) supporting live text/audio audits (`/v1/audit/turn`, `/v1/audit/audio`), voice agent simulation (`/v1/call/simulate-turn`) with pre-scrubbed ElevenLabs TTS (`/v1/tts/speak`, offline browser fallback, 900 ms firewall cut-off), 3-turn breach playback, and SHA-256 ledger inspection without raw PII exposure.
 
 ## 4. System Architecture & Technical Approach
 Each `CallTurn` enforces strict Pydantic v2 validation (`extra="forbid"`). Tier 1 runs non-backtracking $O(n)$ regex scanners with Verhoeff dihedral $D_5$ and Luhn mod-10 checksum automata so valid KYC is redacted while non-Verhoeff 12-digit loan IDs stay intact. Tier 2 fuses cached `<NUM>`-skeleton ONNX embeddings (`fastembed`) with 96-dim `C`-contiguous LSA projections and regulatory NLI axioms (`atol=1e-9` sklearn parity). Tier 3 aggregates prior same-call context in `OrderedDict`-bounded memory to catch split-turn coercion/injections and commits SHA-256 hash-chained records to an async-safe `AuditLedger`.
@@ -28,7 +28,7 @@ Each `CallTurn` enforces strict Pydantic v2 validation (`extra="forbid"`). Tier 
 
 ## 6. Empirical Benchmarks & Performance Metrics
 Verified offline (`YUBI_OFFLINE=1` with pre-cached ONNX & joblib artifacts):
-- **Invariant & Adversarial Suite (`pytest -v`):** **25/25 passed in 20.13 s** (including real WAV ASR E2E tests).
+- **Invariant & Adversarial Suite (`pytest -v`):** **28/28 passed in 46.02 s** (including real WAV ASR E2E and TTS/simulator tests).
 - **100,000-Call Scale Benchmark:** Completed in **58.33 s** (**1,714.3 calls/sec**; total test + benchmark time **72.21 s** <90s SLA); Latency p50/p95/p99 **0.352 / 1.048 / 2.135 ms**.
 - **Accuracy & Routing:** Precision **1.0000**, Recall **1.0000**, F1 **1.0000**, Critical Violation FNR **0.00% (0/14,000)**, Raw PII Leaks **0**. Tier 1 resolved 12,250 turns, Tier 2 resolved 84,667, and Tier 3 audited 3,083.
 - **Memory Footprint:** Fresh FastAPI server RSS **334.6 MB** (<350 MB, well inside Render's 512 MB limit).
