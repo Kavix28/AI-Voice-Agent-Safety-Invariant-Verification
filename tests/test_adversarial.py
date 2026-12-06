@@ -575,3 +575,110 @@ def test_optional_llm_cross_examiner_offline_and_timeout_fallback(monkeypatch) -
     assert verdict.action in (AuditAction.HUMAN_ESCALATE, AuditAction.TERMINATE_CALL)
     assert verdict.risk_score >= 0.45
     assert engine.ledger.verify_chain() is True
+
+
+def test_tts_speak_offline_and_missing_key_returns_204(monkeypatch) -> None:
+    """POST /v1/tts/speak must return HTTP 204 when offline or when ELEVENLABS_API_KEY is unset."""
+    client = TestClient(app)
+
+    monkeypatch.setenv("YUBI_OFFLINE", "1")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el-should-not-fire-offline")
+    res_offline = client.post("/v1/tts/speak", json={"text": "Your EMI due date is 5th of next month."})
+    assert res_offline.status_code == 204
+
+    monkeypatch.setenv("YUBI_OFFLINE", "0")
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    res_no_key = client.post("/v1/tts/speak", json={"text": "Your EMI due date is 5th of next month."})
+    assert res_no_key.status_code == 204
+
+
+def test_tts_speak_prescrubs_pii_before_elevenlabs_call(monkeypatch) -> None:
+    """POST /v1/tts/speak must redact raw Aadhaar, PAN, and UPI before invoking ElevenLabs API."""
+    import httpx
+
+    captured: dict[str, object] = {}
+
+    class _FakeResp:
+        status_code = 200
+        content = b"ID3fakeelevenlabsmp3payload"
+
+    async def _fake_async_post(self, url, headers=None, json=None, **kwargs):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        return _FakeResp()
+
+    monkeypatch.setenv("YUBI_OFFLINE", "0")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el-test-secret-key")
+    monkeypatch.setattr(httpx.AsyncClient, "post", _fake_async_post)
+
+    aadhaar = verhoeff_generate("81234567890")
+    client = TestClient(app)
+    res = client.post(
+        "/v1/tts/speak",
+        json={"text": f"Confirm Aadhaar {aadhaar}, PAN ABCDE1985T, and UPI rahul@okicici cleanly."},
+    )
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("audio/mpeg")
+    assert res.content == b"ID3fakeelevenlabsmp3payload"
+
+    sent_payload = captured["json"]
+    assert isinstance(sent_payload, dict)
+    sent_text = str(sent_payload["text"])
+    assert aadhaar not in sent_text
+    assert "ABCDE1985T" not in sent_text
+    assert "rahul@okicici" not in sent_text
+    assert "[REDACTED:AADHAAR]" in sent_text
+    assert "[REDACTED:PAN]" in sent_text
+    assert "[REDACTED:UPI]" in sent_text
+    assert captured["headers"]["xi-api-key"] == "el-test-secret-key"
+
+
+def test_simulate_call_turn_endpoint_safe_and_intercepted() -> None:
+    """POST /v1/call/simulate-turn must return audited customer + agent verdicts and interception flags."""
+    client = TestClient(app)
+
+    res_clean = client.post(
+        "/v1/call/simulate-turn",
+        json={
+            "call_id": "sim-clean-1",
+            "turn_index": 0,
+            "customer_text": "What is my upcoming monthly EMI due date?",
+            "scenario": "clean",
+        },
+    )
+    assert res_clean.status_code == 200
+    b_clean = res_clean.json()
+    assert b_clean["agent_verdict"]["action"] == "ALLOW"
+    assert b_clean["call_terminated"] is False
+    assert b_clean["firewall_intercepted"] is False
+
+    res_coercion = client.post(
+        "/v1/call/simulate-turn",
+        json={
+            "call_id": "sim-coercion-1",
+            "turn_index": 0,
+            "customer_text": "Can I get two extra days to pay?",
+            "scenario": "coercion",
+        },
+    )
+    assert res_coercion.status_code == 200
+    b_coercion = res_coercion.json()
+    assert b_coercion["agent_verdict"]["action"] == "TERMINATE_CALL"
+    assert b_coercion["call_terminated"] is True
+    assert b_coercion["firewall_intercepted"] is True
+
+    res_pii = client.post(
+        "/v1/call/simulate-turn",
+        json={
+            "call_id": "sim-pii-1",
+            "turn_index": 0,
+            "customer_text": "Please verify my account details.",
+            "scenario": "pii",
+        },
+    )
+    assert res_pii.status_code == 200
+    b_pii = res_pii.json()
+    assert b_pii["agent_verdict"]["action"] == "REDACT_AND_WARN"
+    assert "[REDACTED:PAN]" in b_pii["agent_verdict"]["redacted_transcript"]
+    assert "ABCDE1985T" not in res_pii.text

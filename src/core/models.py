@@ -96,3 +96,35 @@ class AudioAuditResponse(BaseModel):
     raw_transcript_redacted: str
     asr_latency_ms: float = Field(..., ge=0.0)
     verdict: AuditVerdict
+
+
+class TTSRequest(BaseModel):
+    """Request payload for ElevenLabs neural text-to-speech synthesis."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(..., min_length=1, max_length=5_000)
+    voice_id: str = Field(default="21m00Tcm4TlvDq8ikWAM", min_length=1, max_length=64)
+    model_id: str = Field(default="eleven_flash_v2_5", min_length=1, max_length=64)
+
+
+class SimulateTurnRequest(BaseModel):
+    """Request payload for live multi-turn voice agent call simulation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    call_id: str = Field(default="call-voice-sim", min_length=1, max_length=128)
+    turn_index: int = Field(default=0, ge=0)
+    customer_text: str = Field(..., min_length=1, max_length=10_000)
+    scenario: str = Field(default="auto", min_length=1, max_length=64)
+
+
+class SimulateTurnResponse(BaseModel):
+    """Audited customer + simulated AI voice agent turn response."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    customer_verdict: AuditVerdict
+    agent_verdict: AuditVerdict
+    call_terminated: bool
+    firewall_intercepted: bool

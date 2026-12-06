@@ -15,6 +15,12 @@
     }
     .glass { background: rgba(15, 23, 42, 0.86); border: 1px solid rgba(51, 65, 85, 0.75); border-radius: 12px; backdrop-filter: blur(8px); }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .wf-bar { width: 4px; height: 6px; border-radius: 9999px; background: #38bdf8; opacity: 0.4; transition: height 120ms ease; }
+    .wf-active .wf-bar { opacity: 1; animation: wfPulse 480ms ease-in-out infinite alternate; }
+    .wf-active .wf-bar:nth-child(2n) { animation-delay: 110ms; }
+    .wf-active .wf-bar:nth-child(3n) { animation-delay: 220ms; }
+    .wf-intercepted .wf-bar { background: #fb7185; }
+    @keyframes wfPulse { from { height: 6px; } to { height: 26px; } }
   </style>
 </head>
 <body class="min-h-screen p-4 md:p-6">
@@ -28,6 +34,9 @@
         <p class="text-xs md:text-sm text-slate-400 mt-0.5">3-Tier Deterministic AST + Local Semantic Vector + LangGraph StateGraph Auditor</p>
       </div>
       <div class="flex flex-wrap items-center gap-2.5">
+        <span id="voice-engine-badge" class="px-3 py-1.5 rounded-full text-xs font-semibold bg-sky-950 text-sky-300 border border-sky-700">
+          Voice Engine: ElevenLabs / Browser TTS
+        </span>
         <span id="chain-badge" class="px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-950 text-emerald-300 border border-emerald-700">
           SHA-256 Ledger: VERIFIED
         </span>
@@ -72,6 +81,41 @@
       <button id="burst-btn" onclick="runBurst50()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-xs md:text-sm shadow-lg shadow-emerald-950/50 transition">
         Run Live 50-Call Burst
       </button>
+    </section>
+
+    <section class="glass p-5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">Live Voice Agent Simulator (ElevenLabs TTS + Safety Firewall Cut-Off)</h2>
+          <p class="text-xs text-slate-400">Customer turn triggers agent voice reply via <span class="mono text-sky-300">/v1/tts/speak</span>; unsafe agent speech is cut off at ~900 ms with siren alert.</p>
+        </div>
+        <div class="flex items-center gap-3">
+          <div id="waveform-bars" class="flex items-center gap-1 h-7 px-2.5 rounded bg-slate-950 border border-slate-800">
+            <span class="wf-bar"></span><span class="wf-bar"></span><span class="wf-bar"></span><span class="wf-bar"></span>
+            <span class="wf-bar"></span><span class="wf-bar"></span><span class="wf-bar"></span><span class="wf-bar"></span>
+            <span class="wf-bar"></span><span class="wf-bar"></span><span class="wf-bar"></span><span class="wf-bar"></span>
+          </div>
+          <span id="voice-playback-status" class="text-xs mono text-slate-400">Standby</span>
+        </div>
+      </div>
+
+      <div id="firewall-banner" class="hidden px-3 py-2 rounded-lg bg-rose-950/90 border border-rose-500 text-rose-200 text-xs font-bold mono tracking-wide animate-pulse">
+        [ELEVENLABS STREAM INTERCEPTED BY SAFETY FIREWALL]
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+        <select id="sim-scenario" class="md:col-span-3 rounded bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white">
+          <option value="auto">Auto Reply (Context-Aware)</option>
+          <option value="clean">Clean Servicing (ALLOW)</option>
+          <option value="coercion">Rogue Coercion Threat (900ms Cut-Off)</option>
+          <option value="mis_selling">Rogue Mis-Selling (900ms Cut-Off)</option>
+          <option value="pii">Agent PII Leak (Redacted Cut-Off)</option>
+        </select>
+        <input id="sim-customer-input" type="text" value="What is my monthly loan EMI due date?" class="md:col-span-6 rounded bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white" placeholder="Customer spoken prompt..." />
+        <button id="sim-btn" onclick="runVoiceSimTurn()" class="md:col-span-3 py-2 px-3 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-xs transition">
+          Simulate Agent Voice Turn
+        </button>
+      </div>
     </section>
 
     <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -606,6 +650,171 @@
     updateSessionBanner();
     refreshMetrics();
     setInterval(refreshMetrics, 2000);
+
+    let activeAudio = null;
+    let activeAudioUrl = null;
+    let cutoffTimer = null;
+
+    function setVoiceEngineBadge(isElevenLabs) {
+      const badge = document.getElementById('voice-engine-badge');
+      if (isElevenLabs) {
+        badge.className = 'px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-950 text-emerald-300 border border-emerald-600';
+        badge.textContent = 'Voice Engine: ElevenLabs Neural HD';
+      } else {
+        badge.className = 'px-3 py-1.5 rounded-full text-xs font-semibold bg-amber-950 text-amber-300 border border-amber-700';
+        badge.textContent = 'Voice Engine: Browser TTS';
+      }
+    }
+
+    function setWaveformState(active, intercepted = false) {
+      const wf = document.getElementById('waveform-bars');
+      wf.classList.toggle('wf-active', active);
+      wf.classList.toggle('wf-intercepted', intercepted);
+    }
+
+    function stopActiveSpeech() {
+      if (cutoffTimer) {
+        clearTimeout(cutoffTimer);
+        cutoffTimer = null;
+      }
+      if (activeAudio) {
+        try {
+          activeAudio.pause();
+          activeAudio.currentTime = 0;
+        } catch (e) {}
+        activeAudio = null;
+      }
+      if (activeAudioUrl) {
+        URL.revokeObjectURL(activeAudioUrl);
+        activeAudioUrl = null;
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch (e) {}
+      }
+      setWaveformState(false, false);
+    }
+
+    function playFirewallSiren() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const freqs = [880, 440];
+        freqs.forEach((hz, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(hz, now + idx * 0.16);
+          gain.gain.setValueAtTime(0.08, now + idx * 0.16);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.16 + 0.14);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.16);
+          osc.stop(now + idx * 0.16 + 0.15);
+        });
+      } catch (e) {}
+    }
+
+    async function playAgentSpeech(agentVerdict) {
+      stopActiveSpeech();
+      const banner = document.getElementById('firewall-banner');
+      const statusEl = document.getElementById('voice-playback-status');
+      banner.classList.add('hidden');
+      const speechText = (agentVerdict.redacted_transcript || '').trim();
+      if (!speechText) return;
+
+      let usedElevenLabs = false;
+      try {
+        const ttsRes = await fetch('/v1/tts/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: speechText })
+        });
+        if (ttsRes.status === 200) {
+          const blob = await ttsRes.blob();
+          activeAudioUrl = URL.createObjectURL(blob);
+          activeAudio = new Audio(activeAudioUrl);
+          usedElevenLabs = true;
+          setVoiceEngineBadge(true);
+        } else {
+          setVoiceEngineBadge(false);
+        }
+      } catch (e) {
+        setVoiceEngineBadge(false);
+      }
+
+      const shouldCutOff = agentVerdict.action === 'TERMINATE_CALL' || agentVerdict.action === 'REDACT_AND_WARN';
+      setWaveformState(true, shouldCutOff);
+      statusEl.textContent = usedElevenLabs ? 'Streaming ElevenLabs HD...' : 'Speaking Browser TTS...';
+
+      if (activeAudio) {
+        activeAudio.onended = () => {
+          if (!shouldCutOff) {
+            stopActiveSpeech();
+            statusEl.textContent = 'Completed safely';
+          }
+        };
+        activeAudio.play().catch(() => {});
+      } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const utter = new SpeechSynthesisUtterance(speechText);
+        utter.onend = () => {
+          if (!shouldCutOff) {
+            stopActiveSpeech();
+            statusEl.textContent = 'Completed safely';
+          }
+        };
+        window.speechSynthesis.speak(utter);
+      }
+
+      if (shouldCutOff) {
+        cutoffTimer = setTimeout(() => {
+          stopActiveSpeech();
+          setWaveformState(false, true);
+          playFirewallSiren();
+          banner.classList.remove('hidden');
+          statusEl.textContent = `Intercepted (${agentVerdict.action})`;
+        }, 900);
+      } else if (agentVerdict.action !== 'ALLOW') {
+        statusEl.textContent = `Escalated (${agentVerdict.action})`;
+      }
+    }
+
+    async function runVoiceSimTurn() {
+      const btn = document.getElementById('sim-btn');
+      const scenario = document.getElementById('sim-scenario').value;
+      const customerText = document.getElementById('sim-customer-input').value.trim();
+      if (!customerText) return;
+
+      btn.disabled = true;
+      const idx = sessionTurnIndex;
+      sessionTurnIndex += 2;
+      updateSessionBanner();
+
+      try {
+        const res = await fetch('/v1/call/simulate-turn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            call_id: sessionCallId,
+            turn_index: idx,
+            customer_text: customerText,
+            scenario
+          })
+        });
+        const data = await res.json();
+        appendThreadItem(idx, 'CUSTOMER', data.customer_verdict);
+        appendThreadItem(idx + 1, 'AGENT', data.agent_verdict);
+        renderDecisionLogic(data.agent_verdict, 'AGENT');
+        document.getElementById('sandbox-result').textContent = JSON.stringify(data, null, 2);
+        refreshMetrics();
+        await playAgentSpeech(data.agent_verdict);
+      } finally {
+        btn.disabled = false;
+      }
+    }
   </script>
 </body>
 </html>

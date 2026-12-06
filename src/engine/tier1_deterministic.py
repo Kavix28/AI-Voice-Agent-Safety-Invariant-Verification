@@ -50,6 +50,7 @@ _CVV_RE = re.compile(
 _DIGIT_RUN_RE = re.compile(r"[0-9]+(?:[ -][0-9]+)*")
 _UPI_SCAN_RE = re.compile(r"[A-Za-z0-9._-]{2,64}@[A-Za-z0-9-]{2,32}(?:\.[A-Za-z0-9]{1,16})?")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9%$@'-]+")
+_LEET_CHECK_RE = re.compile(r"(?=.*[a-z])(?=.*[@$013457])")
 _SPACED_EVASION_RE = re.compile(r"(?<![A-Za-z0-9@$])([A-Za-z0-9@$](?:[ ._-][A-Za-z0-9@$]){3,})(?![A-Za-z0-9@$])")
 _ZERO_WIDTH_TRANS = str.maketrans("", "", "\u200b\u200c\u200d\ufeff\u00ad\u2060")
 _HOMOGLYPH_TRANS = str.maketrans(
@@ -177,15 +178,12 @@ def _scan_upi_pii(text: str) -> list[tuple[int, int, str, str]]:
             continue
         if right < n and (text[right].isalnum() or text[right] == "_"):
             continue
-        token = m.group(0)
-        at_rel = token.find("@")
-        user = token[:at_rel]
-        handle = token[at_rel + 1 :]
+        user, handle = m.group(0).split("@", 1)
         if "." in handle or "-" in handle:
             continue
         if right < n and text[right] == "." and (right + 1 < n and text[right + 1].isalnum()):
             continue
-        if any(ch.isalnum() for ch in user) and any(ch.isalpha() for ch in handle):
+        if user.strip("._-") and not handle.isdigit():
             spans.append((u_start, right, "UPI_ID", "[REDACTED:UPI]"))
     return spans
 
@@ -622,12 +620,15 @@ _LEFT_INDEX = _build_left_index()
 
 def _tokenize_with_spans(text: str) -> list[TokenSpan]:
     tokens: list[TokenSpan] = []
+    append = tokens.append
     lower_text = text.lower()
+    leet_match = _LEET_CHECK_RE.match
+    leet_trans = _LEET_TRANS
     for m in _TOKEN_RE.finditer(lower_text):
         raw_tok = m.group(0)
-        if not raw_tok.isalpha() and any("a" <= ch <= "z" for ch in raw_tok) and any(ch in "@$013457" for ch in raw_tok):
-            raw_tok = raw_tok.translate(_LEET_TRANS)
-        tokens.append(TokenSpan(raw_tok, m.start(), m.end()))
+        if not raw_tok.isalpha() and not raw_tok.isdigit() and leet_match(raw_tok):
+            raw_tok = raw_tok.translate(leet_trans)
+        append(TokenSpan(raw_tok, m.start(), m.end()))
     return tokens
 
 
